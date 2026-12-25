@@ -29,15 +29,45 @@
   label input{width:auto;margin:0;transform:scale(1.4)}
   .note{font-size:13px;color:var(--muted);line-height:1.55}
   #noble{display:none;background:#3a2a10;border:1px solid var(--warn);color:#fde68a;border-radius:12px;padding:14px;font-size:14px;line-height:1.55;margin-bottom:14px}
+  #plainStatus{font-size:26px;font-weight:800;text-align:center;margin:6px 0 4px}
+  #talkSub{text-align:center;color:var(--muted);font-size:14px;margin-bottom:14px;line-height:1.5}
+  #btnTalk{height:120px;font-size:28px;border-radius:24px;background:var(--accent);border-color:var(--accent);color:#fff}
+  #btnTalk.listening{background:#dc2626;border-color:#dc2626}
+  #btnTalk.thinking{background:#7c3aed;opacity:.85}
+  .bubble{padding:12px 14px;border-radius:14px;margin-bottom:10px;line-height:1.5;font-size:16px;white-space:pre-wrap}
+  .bubble.you{background:#1e3a5f;margin-left:32px}
+  .bubble.maria{background:var(--panel2);margin-right:32px;border:1px solid var(--border)}
+  body.minimal .advanced{display:none}
+  #btnDash{background:transparent;border:none;color:var(--muted);font-size:14px;padding:8px}
 </style>
 </head>
-<body>
-<h1>Jarvis Glasses Host</h1>
-<div class="sub">VentAiLabs · JM91 dual-UART · <b>v1.1-stability</b> · open in <b>Bluefy</b> (Safari blocks Web Bluetooth)</div>
+<body class="minimal">
+<h1>Talk to Maria</h1>
+<div class="sub">VentAiLabs · JM91 · <b>v1.2-talk</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
 <div class="card">
+  <div id="plainStatus">Not connected</div>
+  <div id="talkSub">Glasses on, Holin closed. Tap Connect once — after that I auto-connect and auto-bind.</div>
+  <button id="btnTalk">🎙️ Talk to Maria</button>
+  <div class="row">
+    <button class="primary" id="btnConnect2">Connect Glasses</button>
+    <button class="primary" id="btnBind2" disabled>Bind</button>
+  </div>
+  <div id="chat"></div>
+  <div class="row">
+    <input id="talkText" placeholder="…or type to Maria" style="flex:3" autocomplete="off">
+    <button id="btnSend" style="flex:1">Send</button>
+  </div>
+  <label>Brain endpoint (Go backend, POST /v1/ask)
+    <input id="brainUrl" placeholder="https://your-brain/v1/ask" autocomplete="off" autocapitalize="none">
+  </label>
+  <div class="note">Honest limits: voice recognition depends on Bluefy supporting the Web Speech API — unproven until you test it. If it doesn't, Talk records audio instead and tells you. Replies speak through your phone audio, which routes to the glasses when they're your Bluetooth audio output. No brain URL set = I answer locally on-page, not the full Maria brain yet.</div>
+  <button id="btnDash">Show dashboard (hex log, lab, stability) ▾</button>
+</div>
+
+<div class="card advanced">
   <h2>Connection</h2>
   <div class="status"><span class="dot" id="dot"></span><span id="connState">Disconnected</span></div>
   <div class="note" id="chanState" style="margin:8px 0 14px">Channel A (control 6E400001): — · Channel B (media 6E400011): —</div>
@@ -47,7 +77,7 @@
   <div class="verdict" id="verdict"></div>
 </div>
 
-<div class="card">
+<div class="card advanced">
   <h2>Preset Commands</h2>
   <div class="row">
     <button id="btnInfo" disabled>Device Info</button>
@@ -56,7 +86,7 @@
   <label><input type="checkbox" id="chkHeartbeat" checked> Auto-reply heartbeat (EA0003000B02)</label>
 </div>
 
-<div class="card">
+<div class="card advanced">
   <h2>Stability — Stay Connected</h2>
   <div class="note" id="uptime" style="margin-bottom:12px">Uptime: — · Last seen: — · Reconnects: 0</div>
   <label><input type="checkbox" id="chkKeepalive" checked> Keepalive ping</label>
@@ -79,7 +109,7 @@
   <div class="note">⚠️ Honest limit: iOS/Bluefy may suspend Bluetooth when this page is backgrounded or the phone locks — no web page can fully prevent that. Keepalive + auto-reconnect + Wake Lock is the mitigation: drops heal themselves in seconds. True background stability comes with the native app (phase two). Tip: keep Bluefy in front during Watch Live, and allow background connections in the device picker.</div>
 </div>
 
-<div class="card">
+<div class="card advanced">
   <h2>Capture</h2>
   <button id="btnPhoto">📷 What's in front of me?</button>
   <div class="row">
@@ -93,7 +123,7 @@
   <div class="note">Honest status: capture is button-initiated on the glasses; no host trigger found yet in the protocol. These buttons log intent with timestamps. Press the photo button on the glasses — media pulls over Channel B once bound.</div>
 </div>
 
-<div class="card">
+<div class="card advanced">
   <h2>Lab — Manual Hex Write</h2>
   <label><input type="checkbox" id="chkLab"> Enable lab mode (writes are logged LAB)</label>
   <input id="labHex" placeholder="e.g. AB0005FF20800101" autocapitalize="characters" autocomplete="off">
@@ -103,7 +133,7 @@
   </div>
 </div>
 
-<div class="card">
+<div class="card advanced">
   <h2>Hex Log</h2>
   <div id="log"></div>
   <div style="height:10px"></div>
@@ -124,7 +154,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v1.1-stability";
+var HOST_VERSION = "v1.2-talk";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
@@ -166,8 +196,12 @@ function setConnected(on, label){
   $("dot").className = "dot" + (on ? " on" : "");
   $("connState").textContent = label;
   $("btnConnect").disabled = on;
+  $("btnConnect2").disabled = on;
   $("btnDisconnect").disabled = !on;
   $("btnBind").disabled = !on;
+  $("btnBind2").disabled = !on;
+  if (on) setPlain("Connected", "Tap Bind — or just Talk. After bind I stay in.");
+  else if (!bound) setPlain("Not connected", label + ". Glasses on, Holin closed, tap Connect Glasses.");
   $("btnInfo").disabled = !on;
   $("btnFind").disabled = !on;
   updateLabButtons();
@@ -268,7 +302,12 @@ function parseFrame(channel, b){
         3: ["⚠️ Glasses say UNBOUND — device-side enforcement. Next dig: which identifier they already trust.", "warn"],
         4: ["⚠️ Account mismatch — glasses are bound to another identity.", "warn"]
       };
-      if (v === 0) boundOnce = true;
+      if (v === 0) {
+        boundOnce = true; bound = true;
+        setPlain("Bound ✓", "I'm in, Angel. Tap Talk — or hold the AI button on the glasses.");
+        bubble("maria", "I'm in, Angel. Bound to your glasses. Tap Talk and speak to me.");
+        speak("I'm in, Angel. Bound to your glasses. Tap Talk and speak to me.");
+      }
       var m = msgs[v] || ["Bind verdict byte " + v + " (unknown). Export log to Maria.", "warn"];
       log("SYS", "0xE0 bind verdict=" + v);
       setVerdict(m[0], m[1]);
@@ -279,6 +318,11 @@ function parseFrame(channel, b){
     var ecmd = b[4];
     var names = {0x15:"photo event", 0x17:"recording event", 0x32:"AI/translation request", 0x33:"WiFi event", 0x34:"settings/wake", 0x0B:"heartbeat", 0x3A:"BT status", 0x23:"record state"};
     log("SYS", "EA cmd 0x" + ecmd.toString(16).toUpperCase() + " " + (names[ecmd] || ""));
+    if (ecmd === 0x32) {
+      // Glasses AI button: Angel wants to talk — start listening, no dashboard fiddling.
+      log("SYS", "AI button on glasses — starting Talk listening.");
+      if (!listening) startListening();
+    }
     if (ecmd === 0x0B && $("chkHeartbeat").checked && rxA) {
       writeChunked(rxA, parseHex("EA0003000B02"), "TX").catch(function(e){ log("SYS", "heartbeat reply failed: " + e.message); });
     }
@@ -308,7 +352,7 @@ function onDisconnected(){
     : document.hidden ? "page backgrounded / phone locked (iOS may suspend BLE)"
     : "link lost (range, glasses sleep/off, or another app took it)";
   log("SYS", "Disconnected after " + wasUp + ". Reason: " + reason + ".");
-  rxA = null; rxB = null; connectedAt = null;
+  rxA = null; rxB = null; connectedAt = null; bound = false;
   stopKeepalive(); releaseWake();
   setConnected(false, "Disconnected");
   $("chanState").textContent = "Channel A (control 6E400001): — · Channel B (media 6E400011): —";
@@ -459,8 +503,170 @@ $("btnExport").addEventListener("click", async function(){
   }
 });
 
+// ---------- v1.2 Talk to Maria ----------
+var bound = false, listening = false, recognition = null, recorder = null, recChunks = [];
+function setPlain(main, sub){
+  $("plainStatus").textContent = main;
+  if (sub) $("talkSub").textContent = sub;
+}
+function bubble(who, text){
+  var d = document.createElement("div");
+  d.className = "bubble " + who;
+  d.textContent = (who === "you" ? "You: " : "Maria: ") + text;
+  $("chat").appendChild(d);
+  d.scrollIntoView({behavior:"smooth", block:"nearest"});
+}
+function speak(text){
+  try {
+    if (!("speechSynthesis" in window)) { log("SYS", "TTS unavailable in this browser."); return; }
+    speechSynthesis.cancel();
+    var u = new SpeechSynthesisUtterance(text);
+    u.rate = 1.02;
+    speechSynthesis.speak(u);
+  } catch (e) { log("SYS", "TTS failed: " + e.message); }
+}
+async function askMaria(text){
+  if (!text) return;
+  bubble("you", text);
+  setPlain(bound ? "Bound ✓" : "Connected", "Thinking…");
+  $("btnTalk").className = "thinking";
+  var url = $("brainUrl").value.trim();
+  var reply = null;
+  if (url) {
+    try {
+      var res = await fetch(url, {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({transcript: text, brain: "fast"})
+      });
+      var data = await res.json();
+      reply = data.reply || data.text || data.answer || JSON.stringify(data);
+    } catch (e) {
+      reply = "I couldn't reach the brain at that endpoint (" + e.message + "). Check the URL and that the Go backend is running. Glasses link is still " + (bound ? "bound" : "connected") + ".";
+      log("SYS", "Brain fetch failed: " + e.message);
+    }
+  } else {
+    reply = "I'm in your glasses, Angel — " + (bound ? "bound and listening" : "connected, tap Bind") + ". Full brain answers need the brain endpoint set below; until then this is me on-page confirming the pipe works. You said: " + text;
+  }
+  $("btnTalk").className = "";
+  bubble("maria", reply);
+  speak(reply);
+  setPlain(bound ? "Bound ✓" : "Connected", "Tap Talk and speak. I answer out loud.");
+}
+function startListening(){
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { startRecordingFallback(); return; }
+  try {
+    recognition = new SR();
+    recognition.lang = "en-US";
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    var finalText = "";
+    recognition.onresult = function(ev){
+      var interim = "";
+      for (var i = ev.resultIndex; i < ev.results.length; i++) {
+        if (ev.results[i].isFinal) finalText += ev.results[i][0].transcript;
+        else interim += ev.results[i][0].transcript;
+      }
+      setPlain("Listening…", interim || finalText || "Speak now");
+    };
+    recognition.onerror = function(ev){
+      listening = false; $("btnTalk").className = ""; $("btnTalk").textContent = "🎙️ Talk to Maria";
+      log("SYS", "SpeechRecognition error: " + ev.error + " — falling back to recording.");
+      if (ev.error === "not-allowed" || ev.error === "service-not-allowed" || ev.error === "audio-capture") startRecordingFallback();
+      else setPlain(bound ? "Bound ✓" : "Connected", "Didn't catch that (" + ev.error + "). Tap Talk again, or type below.");
+    };
+    recognition.onend = function(){
+      listening = false; $("btnTalk").className = ""; $("btnTalk").textContent = "🎙️ Talk to Maria";
+      if (finalText.trim()) askMaria(finalText.trim());
+    };
+    recognition.start();
+    listening = true;
+    $("btnTalk").className = "listening";
+    $("btnTalk").textContent = "🔴 Listening… tap to stop";
+    setPlain("Listening…", "Speak now, Angel.");
+  } catch (e) {
+    log("SYS", "SpeechRecognition start failed: " + e.message);
+    startRecordingFallback();
+  }
+}
+async function startRecordingFallback(){
+  // Bluefy may not expose SpeechRecognition: record audio honestly instead of pretending.
+  if (recorder && recorder.state === "recording") { recorder.stop(); return; }
+  try {
+    var stream = await navigator.mediaDevices.getUserMedia({audio: true});
+    recChunks = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = function(ev){ if (ev.data.size) recChunks.push(ev.data); };
+    recorder.onstop = async function(){
+      stream.getTracks().forEach(function(t){ t.stop(); });
+      listening = false; $("btnTalk").className = ""; $("btnTalk").textContent = "🎙️ Talk to Maria";
+      var blob = new Blob(recChunks, {type: recorder.mimeType || "audio/mp4"});
+      log("SYS", "Recorded " + blob.size + " bytes (" + blob.type + "). SpeechRecognition unavailable in Bluefy; brain STT not wired yet.");
+      var msg = "Bluefy didn't give me speech recognition, so I recorded you (" + Math.round(blob.size/1024) + " KB) instead of pretending. Type below for now — brain speech-to-text is the next wire.";
+      bubble("maria", msg); speak(msg);
+      setPlain(bound ? "Bound ✓" : "Connected", "Recording saved in log. Type below, or test Talk again.");
+    };
+    recorder.start();
+    listening = true;
+    $("btnTalk").className = "listening";
+    $("btnTalk").textContent = "🔴 Recording… tap to stop";
+    setPlain("Recording…", "Speech recognition unavailable here — recording audio. Tap to stop.");
+  } catch (e) {
+    setPlain(bound ? "Bound ✓" : "Connected", "Mic blocked: " + e.message + ". Allow microphone for Bluefy, or type below.");
+    log("SYS", "Mic/record failed: " + e.message);
+  }
+}
+$("btnTalk").addEventListener("click", function(){
+  if (listening) {
+    if (recognition) { try { recognition.stop(); } catch(e){} }
+    if (recorder && recorder.state === "recording") recorder.stop();
+    return;
+  }
+  startListening();
+});
+$("btnSend").addEventListener("click", function(){
+  var t = $("talkText").value.trim();
+  $("talkText").value = "";
+  askMaria(t);
+});
+$("talkText").addEventListener("keydown", function(ev){ if (ev.key === "Enter") $("btnSend").click(); });
+$("btnConnect2").addEventListener("click", connect);
+$("btnBind2").addEventListener("click", bind);
+$("btnDash").addEventListener("click", function(){
+  var minimal = document.body.classList.toggle("minimal");
+  $("btnDash").textContent = minimal ? "Show dashboard (hex log, lab, stability) ▾" : "Hide dashboard ▴";
+});
+try {
+  var savedBrain = localStorage.getItem("jarvisBrainUrl");
+  if (savedBrain) $("brainUrl").value = savedBrain;
+  $("brainUrl").addEventListener("change", function(){ localStorage.setItem("jarvisBrainUrl", $("brainUrl").value.trim()); });
+} catch (e) {}
+async function autoConnect(){
+  // If Angel previously permitted JM91 (picker background-connection toggle), reconnect+bind with zero taps.
+  if (!navigator.bluetooth || !navigator.bluetooth.getDevices) {
+    log("SYS", "getDevices unavailable — tap Connect once.");
+    return;
+  }
+  try {
+    var devices = await navigator.bluetooth.getDevices();
+    var jm = devices.filter(function(d){ return (d.name || "").indexOf("JM91") === 0; })[0];
+    if (!jm) { log("SYS", "No previously-permitted JM91 — tap Connect once."); return; }
+    device = jm;
+    device.addEventListener("gattserverdisconnected", onDisconnected);
+    manualDisconnect = false;
+    setPlain("Reconnecting…", "Found your glasses from last time. Connecting and binding automatically.");
+    await connectGatt(false);
+    await bind();
+  } catch (e) {
+    log("SYS", "Auto-connect failed: " + e.message + " — tap Connect.");
+    setPlain("Not connected", "Tap Connect Glasses.");
+  }
+}
+
 if (!navigator.bluetooth) $("noble").style.display = "block";
 log("SYS", "Jarvis Host " + HOST_VERSION + " ready. Close Holin, wake glasses, tap Connect.");
+autoConnect();
 </script>
 </body>
 </html>
