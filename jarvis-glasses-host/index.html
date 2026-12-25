@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v2.6 — VentAiLabs</title>
+<title>Jarvis Glasses Host v2.7 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -54,11 +54,11 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v2.6<small>Simple mode: Connect, Talk, Photo, Log. Everything else is under More. If you don't see v2.6, close this tab and reopen the ?v=26 link</small></div>
-<div id="pressCounter">0<small>photo presses</small></div>
+<div id="versionBanner">✅ VERSION v2.7<small>Simple mode: Connect, Talk, Photo, Log. Everything else is under More. If you don't see v2.7, close this tab and reopen the ?v=27 link</small></div>
+<div id="pressCounter">📞 CALL<small>AI button — speak now</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v2.6-aibutton</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v2.7-aibutton-only</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -88,8 +88,7 @@
   <div class="note more" style="text-align:center;margin-bottom:12px">🔊 Audio out: your glasses must be the phone's Bluetooth audio output (check Control Center / AirPlay icon → JM91). If Maria speaks from the phone speaker instead, switch output to JM91 there — web pages can't force it on iOS.</div>
   <div class="note more" style="text-align:center;font-size:19px">📞 <b>Press / hold the AI assistant button once</b> to call Maria — that's the main way now. One press, I greet you and listen.</div>
   <label class="more"><input type="checkbox" id="chkAiCall" checked class="more"> AI assistant button (1 press) starts a call</label>
-  <div class="note more" style="text-align:center;font-size:15px">Backup: triple-click the photo button (3 presses within 5 seconds). Watch the big counter: 1… 2… 3 CALL.</div>
-  <label class="more"><input type="checkbox" id="chkTripleCall" checked class="more"> Triple-click photo button starts a call (backup)</label>
+  <div class="note more" style="text-align:center;font-size:15px">Front button = photo only. Rear AI button = call Maria. No triple-click.</div>
   <div class="note more" style="text-align:center;font-size:15px" id="bgStatus">Background: keepalive 5s · auto-reconnect on · wake lock on · silent-audio keepalive on. Keep Bluefy open; if iOS suspends it, we heal on return.</div>
   <div id="chat" class="more"></div>
   <div class="row more">
@@ -214,7 +213,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v2.6-aibutton";
+var HOST_VERSION = "v2.7-aibutton-only";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
@@ -631,11 +630,19 @@ function parseFrame(channel, b){
         4: ["⚠️ Account mismatch — glasses are bound to another identity.", "warn"]
       };
       if (v === 0) {
-        boundOnce = true; bound = true;
-        setTimeout(postBindInit, 400); // v2.3: full Holin post-bind burst (was count-sync only)
-        setPlain("Bound ✓", "I'm in, Angel. Press the AI button once to call me.");
-        bubble("maria", "I'm in, Angel. Bound to your glasses. Press the AI button once and speak to me.");
-        speak("I'm in, Angel. Bound to your glasses. Press the AI button once and speak to me.");
+        // v2.7: verdict can arrive 2-3x (bind retries queued before the
+        // slow ~13s verdict landed — Angel log Dec 24). Greet + APPINIT
+        // ONCE per connection; duplicates must not re-speak (each speak()
+        // cancels the previous TTS — greeting chopped itself off).
+        if (bound) {
+          log("SYS", "duplicate bind verdict ignored (already bound) — no re-greet, no re-APPINIT.");
+        } else {
+          boundOnce = true; bound = true;
+          setTimeout(postBindInit, 400); // v2.3: full Holin post-bind burst (was count-sync only)
+          setPlain("Bound ✓", "I'm in, Angel. Press the AI button once to call me.");
+          bubble("maria", "I'm in, Angel. Bound to your glasses. Press the AI button once and speak to me.");
+          speak("I'm in, Angel. Bound to your glasses. Press the AI button once and speak to me.");
+        }
       }
       var m = msgs[v] || ["Bind verdict byte " + v + " (unknown). Export log to Maria.", "warn"];
       if (bindVerdictTimer) { clearTimeout(bindVerdictTimer); bindVerdictTimer = null; }
@@ -660,10 +667,15 @@ function parseFrame(channel, b){
     if (ecmd === 0x34 && b[5] === 5 && b.length >= 11) {
       var prevCount = fileCount;
       fileCount = u32be(b, 7);
-      // v1.6: count ANY 0x34 as press candidate (except connect-grace wake).
+      // v2.7: a press = file-count INCREMENT only. APPINIT's own count-sync
+      // (null->0) and repeat syncs are NOT presses — they phantom-counted
+      // as press 1 in Angel's Dec 24 log and skewed the gesture.
       // Photo press evidence: EA0008003405000000000N, count increments per shot.
-      if (connectedAt && Date.now() - connectedAt > 3000) notePhotoPress("0x34/5 count " + prevCount + "->" + fileCount, b);
-      else log("SYS", "0x34/5 within connect grace — not counted as press. raw=" + hex(b));
+      // v2.7 Angel correction: front button = PHOTO ONLY. No triple-click
+      // gesture, no counter, no TTS prompt. Call = rear AI button (0x3C) only.
+      if (prevCount !== null && fileCount > prevCount)
+        log("SYS", "📷 photo stored (count " + prevCount + "->" + fileCount + "). Photo Pull brings it to Maria.");
+      else log("SYS", "0x34/5 count sync (" + prevCount + "->" + fileCount + ").");
       log("SYS", "0x34/5 file count update: type=" + b[6] + " count=" + fileCount);
       setPullState(pulling ? "receiving…" : "idle");
       if (fileCount > 0 && $("chkAutoPull").checked && boundOnce) {
@@ -671,18 +683,16 @@ function parseFrame(channel, b){
       }
     }
     if (ecmd === 0x34 && b[5] !== 5) {
-      // Other 0x34 family frames: possible photo-press variant — log raw for tuning.
-      // Guard: ignore wake frames in first 3s after connect (seen EA000400340701 on subscribe).
-      if (connectedAt && Date.now() - connectedAt > 3000) notePhotoPress("0x34/" + b[5] + " family frame", b);
-      else log("SYS", "0x34/" + b[5] + " within connect grace — not counted as press. raw=" + hex(b));
+      // v2.7: other 0x34 family frames log only — press counting is
+      // file-count increments (0x34/5) so one shot can't double-count.
+      log("SYS", "0x34/" + b[5] + " family frame (not a press). raw=" + hex(b));
     }
     if (ecmd === 0x43 && b[5] === 1) {
       log("SYS", "0x43/1 file-start state=" + (b[6] || 0) + " count=" + (b[7] || 0) + " — transfer should start on channel B.");
       setPullState("glasses accepted pull, waiting for A0 head…");
     }
     if (ecmd === 0x15) {
-      log("SYS", "0x15 photo event sub=" + b[5] + " state=" + (b[6] || 0) + " — syncing count, auto-pull will follow.");
-      notePhotoPress("0x15 photo event", b);
+      log("SYS", "0x15 photo event sub=" + b[5] + " state=" + (b[6] || 0) + " — syncing count (front button is photo only).");
       setTimeout(syncFileCount, 600);
     }
     if (ecmd === 0x2D) log("SYS", "0x2D network-share switch=" + (b[6] || 0));
@@ -933,7 +943,7 @@ async function bind(){
       bindInProgress = false;
       if (bound) return;
       if (bindAttempt < 3 && rxA && device && device.gatt.connected) {
-        log("SYS", "No bind verdict in 5s — retrying bind (attempt " + (bindAttempt + 1) + " of 3)…");
+        log("SYS", "No bind verdict in 15s — retrying bind (attempt " + (bindAttempt + 1) + " of 3)…");
         setPlain("Binding… retrying", "Glasses didn't answer the bind yet. Trying again automatically.");
         bind();
       } else {
@@ -941,7 +951,7 @@ async function bind(){
         setVerdict("No bind verdict after retries. Export the log to Maria — the reply bytes tell us the next move.", "warn");
         setPlain("Connected, not bound", "Bind didn't get a verdict. Tap Bind again, or export the log to Maria.");
       }
-    }, 5000);
+    }, 15000); // v2.7: verdict took ~13s in Angel's log; 5s retries stacked duplicate verdicts/greetings
   } catch (e) {
     bindInProgress = false;
     log("SYS", "Bind failed: " + e.message);
@@ -1035,9 +1045,9 @@ $("btnExport").addEventListener("click", async function(){
 
 $("btnExport2").addEventListener("click", function(){ $("btnExport").click(); });
 
-// ---------- v1.6 Triple-click photo button = call Maria (5s window) ----------
-// v1.4 failed: 1.5s window too tight — each photo capture takes time, presses land seconds apart.
-var pressTimes = [], lastPressAt = 0, pressDecayTimer = null;
+// ---------- v2.7 AI button ONLY (triple-click removed per Angel) ----------
+// Front button = photo only. Rear AI button (EA 0x3C) = call Maria.
+var pressDecayTimer = null;
 var sharedAudioCtx = null;
 function beep(freq, ms){
   try {
@@ -1053,35 +1063,13 @@ function beep(freq, ms){
     osc.start(); osc.stop(sharedAudioCtx.currentTime + (ms || 180) / 1000);
   } catch (e) { log("SYS", "beep failed: " + e.message); }
 }
-function showPressCounter(n, isCall){
+function showCallBanner(){
   var el = $("pressCounter");
   el.style.display = "block";
-  el.className = isCall ? "call" : "";
-  el.innerHTML = (isCall ? "📞 CALL" : n) + "<small>" +
-    (isCall ? "calling Maria — speak now" : "photo press " + n + " of 3 — press again within 5 seconds") + "</small>";
+  el.className = "call";
+  el.innerHTML = "📞 CALL<small>AI button — speak now</small>";
   if (pressDecayTimer) clearTimeout(pressDecayTimer);
-  pressDecayTimer = setTimeout(function(){ el.style.display = "none"; }, isCall ? 6000 : 5200);
-}
-function notePhotoPress(source, raw){
-  var now = Date.now();
-  log("SYS", "photo-press candidate (" + source + ") raw=" + hex(raw));
-  if (now - lastPressAt < 250) { log("SYS", "press debounced (<250ms)."); return; }
-  lastPressAt = now;
-  pressTimes = pressTimes.filter(function(t){ return now - t <= 5000; });
-  pressTimes.push(now);
-  var n = pressTimes.length;
-  log("SYS", "photo presses in 5s window: " + n + "/3");
-  if (n < 3) {
-    showPressCounter(n, false);
-    beep(660 + n * 220, 160);
-    if (navigator.vibrate) navigator.vibrate(60);
-    setPlain("Press " + n + " of 3…", "Photo button again within 5 seconds to call Maria.");
-    return;
-  }
-  pressTimes = [];
-  if (!$("chkTripleCall").checked) { log("SYS", "triple-click detected but toggle is OFF — not calling."); showPressCounter(3, false); return; }
-  log("SYS", "📞 TRIPLE-CLICK (5s window) — starting call with Maria.");
-  startCall("triple-click photo button");
+  pressDecayTimer = setTimeout(function(){ el.style.display = "none"; }, 6000);
 }
 
 // ---------- v1.7 AI assistant button = call Maria (PRIMARY, 1 press) ----------
@@ -1093,10 +1081,10 @@ function noteAiButton(raw){
   var chk = $("chkAiCall");
   if (chk && !chk.checked) { log("SYS", "AI button pressed but toggle is OFF — not calling."); return; }
   log("SYS", "📞 AI BUTTON — glasses-mic session (wake-result already replied; bridge fires at turn end).");
-  showPressCounter(3, true); startAudioKeepalive();
+  showCallBanner(); startAudioKeepalive();
 }
 async function startCall(source, bridgeKind){
-  showPressCounter(3, true);
+  showCallBanner();
   beep(880, 200); setTimeout(function(){ beep(1174, 200); }, 220); setTimeout(function(){ beep(1568, 320); }, 440);
   if (navigator.vibrate) navigator.vibrate([120, 60, 120, 60, 240]);
   startAudioKeepalive();
@@ -1163,8 +1151,14 @@ function pickVoice(){
     return pref || pool[0] || null;
   } catch (e) { return null; }
 }
-var speakSeq = 0;
+var speakSeq = 0, lastSpokenText = "", lastSpokenAt = 0;
 function speak(text){
+  var nowMs = Date.now();
+  if (text === lastSpokenText && nowMs - lastSpokenAt < 4000) {
+    log("SYS", "TTS duplicate skipped (same text <4s) — not cancelling current speech.");
+    return;
+  }
+  lastSpokenText = text; lastSpokenAt = nowMs;
   var mySeq = ++speakSeq;
   setAudioSessionPlayback();
   if (!("speechSynthesis" in window)) {
