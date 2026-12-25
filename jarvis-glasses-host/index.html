@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v2.5 — VentAiLabs</title>
+<title>Jarvis Glasses Host v2.6 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -54,11 +54,11 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v2.5<small>Simple mode: Connect, Talk, Photo, Log. Everything else is under More. If you don't see v2.5, close this tab and reopen the ?v=25 link</small></div>
+<div id="versionBanner">✅ VERSION v2.6<small>Simple mode: Connect, Talk, Photo, Log. Everything else is under More. If you don't see v2.6, close this tab and reopen the ?v=26 link</small></div>
 <div id="pressCounter">0<small>photo presses</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v2.5-minimal</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v2.6-aibutton</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -177,7 +177,7 @@
     <button id="btnSyncCount" disabled>Sync File Count</button>
     <button id="btnTriggerPhoto" disabled>📸 Trigger Photo</button>
   </div>
-  <label><input type="checkbox" id="chkAutoPull" checked> Auto-pull after bind / new photo</label>
+  <label><input type="checkbox" id="chkAutoPull"> Auto-pull after bind / new photo</label>
   <div id="pullProgress" class="note"></div>
   <img id="pullImg" alt="Pulled glasses photo" style="display:none;width:100%;border-radius:12px;margin-top:10px">
   <a id="pullDownload" style="display:none;color:var(--accent2);font-weight:600" download>⬇️ Download pulled file</a>
@@ -214,7 +214,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v2.5-minimal";
+var HOST_VERSION = "v2.6-aibutton";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
@@ -555,8 +555,54 @@ async function handleFileFrame(b){
     } else {
       await ackB(new Uint8Array([0xB1, blockNo >> 8, blockNo & 255, 0]));
     }
-  } else if (b[0] === 0xA2) {
-    log("SYS", "A2 stream-info frame (AI/audio stream, not photo file): " + hex(b));
+  } else if (b[0] === 0xA2 && b.length >= 13) {
+    // v2.6 AI button (Holin AppLLM, code-proven): A2 stream head
+    // A2 <streamId u32BE> <type u16BE> <packetSize u16BE> <fileSize u32BE>
+    // type1 = AI voice Opus 16kHz. Host must ACK A3<sid>01 on channel B
+    // immediately (FileTransferMgr), even before wake-result reply.
+    aiStream.id = b.slice(1, 5);
+    aiStream.type = (b[5] << 8) | b[6];
+    aiStream.packetSize = (b[7] << 8) | b[8];
+    aiStream.packets = 0; aiStream.bytes = 0; aiStream.chunks = [];
+    log("SYS", "🎙 A2 stream head type=" + aiStream.type + " packetSize=" + aiStream.packetSize + " sid=" + hex(aiStream.id) + " — ACK A3/01");
+    await ackB(new Uint8Array([0xA3, aiStream.id[0], aiStream.id[1], aiStream.id[2], aiStream.id[3], 1]));
+    armAiStreamEos();
+  } else if (b[0] === 0xA4 && b.length >= 8) {
+    // A4 <streamId u32BE> <packetNo u16BE> <status> <Opus payload>
+    // No per-packet ACK in Holin. Collect; EOS is host VAD/timeout.
+    aiStream.packets++; aiStream.bytes += b.length - 8;
+    if (aiStream.type === 1) aiStream.chunks.push(b.slice(8));
+    if (aiStream.packets === 1) log("SYS", "🎙 A4 Opus flowing (first packet, payload " + (b.length - 8) + "B) — glasses mic is streaming to OUR host.");
+    armAiStreamEos();
+  }
+}
+// v2.6 AppLLM session state (0x3C wake + type-1 Opus stream)
+var aiStream = { id: null, type: 0, packetSize: 0, packets: 0, bytes: 0, chunks: [], eosTimer: null, active: false };
+function armAiStreamEos(){
+  if (aiStream.eosTimer) clearTimeout(aiStream.eosTimer);
+  aiStream.eosTimer = setTimeout(finishAiStream, 2500); // silence gap = end of turn (host VAD stand-in)
+}
+async function finishAiStream(){
+  if (!aiStream.active && aiStream.packets === 0) return;
+  var pk = aiStream.packets, by = aiStream.bytes, sid = aiStream.id;
+  log("SYS", "🎙 AI stream turn ended: " + pk + " Opus packets, " + by + "B. Sending record-off + pause.");
+  aiStream.active = false; aiStream.packets = 0; aiStream.bytes = 0;
+  if (rxA) writeChunked(rxA, parseHex("EA0004003C0200"), "TX").catch(function(e){ log("SYS", "3C record-off failed: " + e.message); });
+  if (sid) ackB(new Uint8Array([0xA3, sid[0], sid[1], sid[2], sid[3], 3]));
+  setPlain("Heard you ✓", "Glasses mic streamed " + pk + " Opus packets to Maria's host. Reply path: bridge/TTS.");
+  if (bridgeConfigured()) {
+    await sendToMariaBridge("ai_button", "Angel pressed the AI button and spoke through the JM91 glasses mic (" + pk + " Opus packets, " + by + " bytes received by host; transcription of glasses Opus not wired yet). Greet him and ask what he needs.", null);
+  }
+  // TTS brackets + re-arm mic for next turn (AppLLM turn control)
+  if (rxA) {
+    writeChunked(rxA, parseHex("EA0004003C0801"), "TX").catch(function(){});
+    setTimeout(function(){
+      if (!rxA) return;
+      writeChunked(rxA, parseHex("EA0004003C0802"), "TX").catch(function(){});
+      writeChunked(rxA, parseHex("EA0004003C0201"), "TX").catch(function(){});
+      if (sid) ackB(new Uint8Array([0xA3, sid[0], sid[1], sid[2], sid[3], 4]));
+      aiStream.active = true; log("SYS", "🎙 AI mic re-armed for next turn (3C0201 + A3/04).");
+    }, 1200);
   }
 }
 
@@ -640,12 +686,33 @@ function parseFrame(channel, b){
       setTimeout(syncFileCount, 600);
     }
     if (ecmd === 0x2D) log("SYS", "0x2D network-share switch=" + (b[6] || 0));
+    if (ecmd === 0x3C && b[5] === 1) {
+      // v2.6 THE AI BUTTON (Holin AppLLMAnalyzer, code-proven):
+      // EA0004003C0101 wake / EA0004003C0100 close. Host MUST reply
+      // wake-result EA0004003C0100 (ready) inside 15s or glasses give
+      // up silently — Angel's "small pop, then nothing". 0x32 was a
+      // red herring (translation-language validation, watch/jacket).
+      if (b[6] === 1) {
+        log("SYS", "📞 AI BUTTON WAKE (0x3C/01/01) — replying wake-result ready EA0004003C0100");
+        aiStream.active = true;
+        if (rxA) writeChunked(rxA, parseHex("EA0004003C0100"), "TX").catch(function(e){ log("SYS", "wake-result failed: " + e.message); });
+        if (rxA) writeChunked(rxA, parseHex("EA0004003C0501"), "TX").catch(function(){}); // VAD/listening indicator
+        setPlain("Listening…", "AI button — glasses mic streaming to Maria. Speak, Angel.");
+        bubble("maria", "I'm here, Angel. Speak — your glasses mic is live.");
+        noteAiButton(b);
+      } else {
+        log("SYS", "AI button close (0x3C/01/00) — session ended by glasses.");
+        aiStream.active = false;
+        if (aiStream.eosTimer) clearTimeout(aiStream.eosTimer);
+        setPlain("Bound ✓", "AI session closed. Press AI button to call again.");
+      }
+    }
+    if (ecmd === 0x3C && b[5] === 9) log("SYS", "0x3C/09 deep-think toggle=" + (b[6] || 0));
+    if (ecmd === 0x38) log("SYS", "⚠️ 0x38 license frame raw=" + hex(b) + " — export log to Maria (activation gate candidate).");
+    if (ecmd === 0x3A && b[5] === 2) log("SYS", "⚠️ 0x3A/02 BT pairing request from glasses raw=" + hex(b));
     if (ecmd === 0x32) {
-      // v1.7 PRIMARY gesture: AI assistant button, 1 press/hold = call Maria.
-      // Evidence: Holin APK EA 0x32 = AI/translation request event, distinct
-      // frame — no timing window to miss like triple-click photo.
-      log("SYS", "📞 AI BUTTON (0x32) raw=" + hex(b) + " sub=" + b[5] + " payload=" + hex(b.slice(6)));
-      noteAiButton(b);
+      // Translation-language validation (watch/jacket), NOT the AI button.
+      log("SYS", "0x32 translation request raw=" + hex(b) + " — not AI button; ignoring.");
     }
     if (ecmd === 0x0B && $("chkHeartbeat").checked && rxA) {
       writeChunked(rxA, parseHex("EA0003000B02"), "TX").catch(function(e){ log("SYS", "heartbeat reply failed: " + e.message); });
@@ -819,6 +886,8 @@ async function postBindInit(){
     ["requestDeviceOtaResult", "EA0003FE0004"],
     ["requestDeviceLicense", "EA0003FE0030"],
     ["requestWakeupSupport 0x34/20", "EA0003003414"],
+    ["sendBtStatus bonded (FFE3/01)", "EA0004FFE30101"],
+    ["wakeupSwitch on 0x34/04", "EA000400340401"],
     ["sendAppLLMConfig search-on", "EA0004003C0901"],
     ["syncFileCount(0)", "EA000400340500"],
     ["syncSchedule", "EA0003003602"]
@@ -1023,8 +1092,8 @@ function noteAiButton(raw){
   lastAiButtonAt = now;
   var chk = $("chkAiCall");
   if (chk && !chk.checked) { log("SYS", "AI button pressed but toggle is OFF — not calling."); return; }
-  log("SYS", "📞 AI BUTTON — starting call with Maria (1 press).");
-  startCall("AI assistant button", "ai_button");
+  log("SYS", "📞 AI BUTTON — glasses-mic session (wake-result already replied; bridge fires at turn end).");
+  showPressCounter(3, true); startAudioKeepalive();
 }
 async function startCall(source, bridgeKind){
   showPressCounter(3, true);
