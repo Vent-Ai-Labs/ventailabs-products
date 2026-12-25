@@ -3,7 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Jarvis Glasses Host — VentAiLabs</title>
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
+<title>Jarvis Glasses Host v1.5 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -39,11 +42,17 @@
   .bubble.maria{background:var(--panel2);margin-right:32px;border:1px solid var(--border)}
   body.minimal .advanced{display:none}
   #btnDash{background:transparent;border:none;color:var(--muted);font-size:14px;padding:8px}
+  #versionBanner{background:var(--accent);color:#fff;font-size:20px;font-weight:800;text-align:center;padding:14px;border-radius:14px;margin-bottom:14px;letter-spacing:.02em}
+  #versionBanner small{display:block;font-size:13px;font-weight:600;opacity:.9;margin-top:4px}
+  #updateBar{display:none;background:#7c2d12;border:2px solid var(--warn);color:#fde68a;border-radius:14px;padding:14px;margin-bottom:14px;font-size:16px;font-weight:700;text-align:center}
+  #updateBar button{background:var(--warn);border-color:var(--warn);color:#111;margin:10px 0 0}
 </style>
 </head>
 <body class="minimal">
+<div id="versionBanner">✅ VERSION v1.5<small>If you don't see v1.5, you're on a cached old page — close this tab and reopen the ?v=15 link</small></div>
+<div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v1.4-triplecall</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v1.5-cachefix</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -51,6 +60,10 @@
   <div id="plainStatus">Not connected</div>
   <div id="talkSub">Glasses on, Holin closed. Tap Connect once — after that I auto-connect and auto-bind.</div>
   <button id="btnTalk">🎙️ Talk to Maria</button>
+  <button id="btnTestVoice" style="background:#065f46;border-color:#065f46;color:#fff;font-size:20px;padding:20px">🔊 TEST VOICE — tap, you should hear Maria</button>
+  <button id="btnMicTest" style="background:#1e3a5f;border-color:#1e3a5f;color:#fff;font-size:18px;padding:18px">🎤 TEST MIC — tap, say “Maria can you hear me”</button>
+  <div id="voiceTestOut" class="note" style="text-align:center;font-size:15px;margin-bottom:12px">Voice test results will show here.</div>
+  <div class="note" style="text-align:center;margin-bottom:12px">🔊 Audio out: your glasses must be the phone's Bluetooth audio output (check Control Center / AirPlay icon → JM91). If Maria speaks from the phone speaker instead, switch output to JM91 there — web pages can't force it on iOS.</div>
   <div class="note" style="text-align:center">📞 <b>Triple-click the photo button</b> on the glasses to call Maria — no phone tapping.</div>
   <label><input type="checkbox" id="chkTripleCall" checked> Triple-click photo button starts a call</label>
   <div class="row">
@@ -171,7 +184,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v1.4-triplecall";
+var HOST_VERSION = "v1.5-cachefix";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
@@ -862,6 +875,132 @@ async function autoConnect(){
     setPlain("Not connected", "Tap Connect Glasses.");
   }
 }
+
+// ---------- v1.5 cache-bust + voice both ways ----------
+var audioUnlocked = false;
+function unlockAudio(){
+  if (audioUnlocked) return;
+  audioUnlocked = true;
+  try {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) { var ctx = new AC(); if (ctx.resume) ctx.resume(); }
+  } catch (e) {}
+  try {
+    if ("speechSynthesis" in window) {
+      var warm = new SpeechSynthesisUtterance("");
+      warm.volume = 0;
+      speechSynthesis.speak(warm);
+    }
+  } catch (e) {}
+  log("SYS", "Audio unlocked on first tap (iOS requirement).");
+}
+document.addEventListener("pointerdown", unlockAudio, {once:false});
+document.addEventListener("touchend", unlockAudio, {once:false});
+
+function voiceOut(msg){ $("voiceTestOut").textContent = msg; log("SYS", msg); }
+async function trySetSink(){
+  // setSinkId exists on media elements in some browsers; iOS Safari/Bluefy generally lacks it.
+  try {
+    var probe = document.createElement("audio");
+    if (typeof probe.setSinkId === "function" && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+      var devs = await navigator.mediaDevices.enumerateDevices();
+      var outs = devs.filter(function(d){ return d.kind === "audiooutput"; });
+      log("SYS", "Audio outputs seen: " + (outs.map(function(d){return d.label || d.deviceId;}).join(", ") || "none labeled"));
+      var jm = outs.filter(function(d){ return /JM91/i.test(d.label || ""); })[0];
+      if (jm) { await probe.setSinkId(jm.deviceId); log("SYS", "setSinkId -> JM91 OK."); }
+      else log("SYS", "setSinkId available but JM91 output not labeled; pick JM91 in Control Center.");
+    } else {
+      log("SYS", "setSinkId unavailable in this browser (normal on iOS) — select JM91 as audio output in Control Center.");
+    }
+  } catch (e) { log("SYS", "setSinkId attempt failed: " + e.message); }
+}
+$("btnTestVoice").addEventListener("click", async function(){
+  unlockAudio();
+  await trySetSink();
+  if (!("speechSynthesis" in window)) {
+    voiceOut("❌ speechSynthesis unavailable in Bluefy — Maria cannot speak from this page. Report this exact line.");
+    return;
+  }
+  var voices = speechSynthesis.getVoices();
+  log("SYS", "TTS voices available: " + voices.length + (voices.length ? " (" + voices.slice(0,5).map(function(v){return v.name;}).join(", ") + ")" : ""));
+  voiceOut("🔊 Speaking now… you should hear: “I'm here, Angel. Voice test. Can you hear me in the glasses?” (" + voices.length + " voices)");
+  speak("I'm here, Angel. Voice test. Can you hear me in the glasses?");
+});
+if ("speechSynthesis" in window) {
+  speechSynthesis.onvoiceschanged = function(){
+    log("SYS", "TTS voices loaded: " + speechSynthesis.getVoices().length);
+  };
+}
+$("btnMicTest").addEventListener("click", async function(){
+  unlockAudio();
+  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (SR) {
+    voiceOut("🎤 Listening… say “Maria can you hear me”");
+    try {
+      var rec = new SR();
+      rec.lang = "en-US"; rec.interimResults = true; rec.continuous = false;
+      rec.onresult = function(ev){
+        var txt = "";
+        for (var i = 0; i < ev.results.length; i++) txt += ev.results[i][0].transcript;
+        voiceOut("🎤 Heard: “" + txt + "”");
+        if (ev.results[ev.results.length-1].isFinal) {
+          voiceOut("✅ Mic works. Maria heard: “" + txt + "”");
+          speak("I heard you, Angel. You said: " + txt);
+        }
+      };
+      rec.onerror = function(ev){ voiceOut("❌ Mic recognition error: " + ev.error + " — trying raw mic level test…"); micLevelTest(); };
+      rec.start();
+    } catch (e) { voiceOut("❌ Mic start failed: " + e.message + " — trying raw mic level test…"); micLevelTest(); }
+  } else {
+    voiceOut("⚠️ SpeechRecognition unavailable in Bluefy — running raw mic test instead (proves mic, no transcript).");
+    micLevelTest();
+  }
+});
+async function micLevelTest(){
+  try {
+    var stream = await navigator.mediaDevices.getUserMedia({audio:true});
+    var AC = window.AudioContext || window.webkitAudioContext;
+    var ctx = new AC(); if (ctx.resume) await ctx.resume();
+    var src = ctx.createMediaStreamSource(stream);
+    var an = ctx.createAnalyser(); an.fftSize = 512; src.connect(an);
+    var data = new Uint8Array(an.frequencyBinCount);
+    var peak = 0, start = Date.now();
+    voiceOut("🎤 Mic open — talk for 5 seconds…");
+    (function tick(){
+      an.getByteTimeDomainData(data);
+      for (var i = 0; i < data.length; i++) peak = Math.max(peak, Math.abs(data[i]-128));
+      if (Date.now() - start < 5000) requestAnimationFrame(tick);
+      else {
+        stream.getTracks().forEach(function(t){ t.stop(); });
+        if (peak > 8) { voiceOut("✅ Mic works (peak level " + peak + "/128) — but no live transcript in Bluefy. Maria hears audio; brain STT is the next wire."); speak("Mic works, Angel. I can hear audio, transcript needs the brain."); }
+        else voiceOut("❌ Mic silent (peak " + peak + "/128). Allow microphone for Bluefy in Settings, and check glasses mic / phone mic.");
+      }
+    })();
+  } catch (e) {
+    voiceOut("❌ Mic blocked: " + e.message + ". Settings → Bluefy → Microphone ON, then retry.");
+  }
+}
+
+// Auto-update check: fetch own page no-store, compare version marker, prompt reload.
+async function checkForUpdate(){
+  try {
+    var url = location.pathname + "?check=" + Date.now();
+    var res = await fetch(url, {cache: "no-store"});
+    var html = await res.text();
+    var m = html.match(/HOST_VERSION\s*=\s*"(v[0-9]+\.[0-9]+[^"]*)"/);
+    if (m && m[1] !== HOST_VERSION) {
+      log("SYS", "Update available: " + m[1] + " (running " + HOST_VERSION + ")");
+      $("updateBar").style.display = "block";
+      $("btnUpdate").onclick = function(){
+        location.href = location.pathname + "?v=" + Date.now();
+      };
+    } else {
+      log("SYS", "Update check: running latest (" + HOST_VERSION + ").");
+    }
+  } catch (e) { log("SYS", "Update check failed: " + e.message); }
+}
+checkForUpdate();
+setInterval(checkForUpdate, 60000);
 
 if (!navigator.bluetooth) $("noble").style.display = "block";
 log("SYS", "Jarvis Host " + HOST_VERSION + " ready. Close Holin, wake glasses, tap Connect.");
