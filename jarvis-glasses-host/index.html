@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v2.4 — VentAiLabs</title>
+<title>Jarvis Glasses Host v2.5 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -40,7 +40,9 @@
   .bubble{padding:12px 14px;border-radius:14px;margin-bottom:10px;line-height:1.5;font-size:16px;white-space:pre-wrap}
   .bubble.you{background:#1e3a5f;margin-left:32px}
   .bubble.maria{background:var(--panel2);margin-right:32px;border:1px solid var(--border)}
-  body.minimal .advanced{display:none}
+  body.minimal .advanced,body.minimal .more{display:none}
+  #btnExport2{font-size:22px;padding:22px;background:#065f46;border-color:#065f46;color:#fff}
+  #btnPullMain{font-size:22px;padding:22px}
   #btnDash{background:transparent;border:none;color:var(--muted);font-size:14px;padding:8px}
   #versionBanner{background:var(--accent);color:#fff;font-size:20px;font-weight:800;text-align:center;padding:14px;border-radius:14px;margin-bottom:14px;letter-spacing:.02em}
   #versionBanner small{display:block;font-size:13px;font-weight:600;opacity:.9;margin-top:4px}
@@ -52,60 +54,61 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v2.4<small>App-function init: full Holin post-bind burst so photo/AI buttons work. If you don't see v2.4, close this tab and reopen the ?v=24 link</small></div>
+<div id="versionBanner">✅ VERSION v2.5<small>Simple mode: Connect, Talk, Photo, Log. Everything else is under More. If you don't see v2.5, close this tab and reopen the ?v=25 link</small></div>
 <div id="pressCounter">0<small>photo presses</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v2.4-zerotouch</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v2.5-minimal</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
 <div class="card">
   <div id="plainStatus">Not connected</div>
-  <div class="note" id="batteryState" style="text-align:center;font-size:16px">🔋 Glasses battery: unknown yet</div>
+  <div class="note more" id="batteryState" style="text-align:center;font-size:16px">🔋 Glasses battery: unknown yet</div>
   <div id="talkSub">Glasses on, Holin closed. Tap Connect once — after that I auto-connect and auto-bind.</div>
+  <div class="row">
+    <button class="primary" id="btnConnect2" style="font-size:20px;padding:20px">⚡ Connect + Bind</button>
+    <button class="primary more" id="btnBind2" disabled>Bind</button>
+  </div>
   <button id="btnTalk">🎙️ Talk to Maria</button>
-  <button id="btnRealtime" style="background:#7c2d12;border-color:#f59e0b;color:#fff;font-size:22px;padding:22px">📞 REALTIME CALL — phone-style, interrupt me anytime</button>
-  <div id="rtState" class="note" style="text-align:center;font-size:16px;margin-bottom:12px">Realtime: off. Needs brain URL below (wss://…/v1/voice derived automatically).</div>
-  <button id="btnTestVoice" style="background:#065f46;border-color:#065f46;color:#fff;font-size:20px;padding:20px">🔊 TEST VOICE — tap, you should hear Maria</button>
-  <button id="btnTestTone" style="background:#7c2d12;border-color:#7c2d12;color:#fff;font-size:18px;padding:18px">🔔 TEST TONE (loud beep) — proves speaker path</button>
-  <button id="btnTestAudioEl" style="background:#4a044e;border-color:#4a044e;color:#fff;font-size:18px;padding:18px">🎵 TEST AUDIO FILE — proves media playback</button>
-  <div id="voiceDiag" class="note" style="text-align:left;font-size:14px;margin-bottom:12px;white-space:pre-wrap">🩺 Voice diagnostic: loading…</div>
-  <div class="note" style="text-align:left;font-size:15px;margin-bottom:12px">🔇 <b>If total silence:</b> 1) Flip the iPhone <b>silent switch OFF</b> (orange showing = muted — this kills web speech on iOS). 2) Volume UP with side buttons while on this page. 3) Control Center → audio output: try <b>iPhone</b> first, then <b>JM91</b> — tell Maria which one you hear. 4) Settings → Bluefy → allow Bluetooth + Microphone. Run TEST TONE, TEST AUDIO FILE, TEST VOICE in order and report which made sound.</div>
-  <button id="btnMicTest" style="background:#1e3a5f;border-color:#1e3a5f;color:#fff;font-size:18px;padding:18px">🎤 TEST MIC — live level + device check (5s)</button>
-  <button id="btnEchoTest" style="background:#065f46;border-color:#065f46;color:#fff;font-size:20px;padding:20px">🔁 ECHO TEST — record 3s, hear yourself in the glasses</button>
-  <div style="height:22px;background:#111827;border:1px solid #374151;border-radius:999px;overflow:hidden;margin-bottom:8px"><div id="micLevelBar" style="height:100%;width:0%;background:#22c55e;transition:width .08s"></div></div>
-  <div id="micDiag" class="note" style="text-align:left;font-size:14px;margin-bottom:12px;white-space:pre-wrap">🎤 Mic diagnostic: loading…</div>
-  <div id="voiceTestOut" class="note" style="text-align:center;font-size:15px;margin-bottom:12px">Voice test results will show here.</div>
-  <div class="note" style="text-align:center;margin-bottom:12px">🔊 Audio out: your glasses must be the phone's Bluetooth audio output (check Control Center / AirPlay icon → JM91). If Maria speaks from the phone speaker instead, switch output to JM91 there — web pages can't force it on iOS.</div>
-  <div class="note" style="text-align:center;font-size:19px">📞 <b>Press / hold the AI assistant button once</b> to call Maria — that's the main way now. One press, I greet you and listen.</div>
-  <label><input type="checkbox" id="chkAiCall" checked> AI assistant button (1 press) starts a call</label>
-  <div class="note" style="text-align:center;font-size:15px">Backup: triple-click the photo button (3 presses within 5 seconds). Watch the big counter: 1… 2… 3 CALL.</div>
-  <label><input type="checkbox" id="chkTripleCall" checked> Triple-click photo button starts a call (backup)</label>
-  <div class="note" style="text-align:center;font-size:15px" id="bgStatus">Background: keepalive 5s · auto-reconnect on · wake lock on · silent-audio keepalive on. Keep Bluefy open; if iOS suspends it, we heal on return.</div>
-  <div class="row">
-    <button class="primary" id="btnConnect2" style="font-size:20px;padding:20px">⚡ Connect + Auto-Bind Glasses</button>
-    <button class="primary" id="btnBind2" disabled>Bind</button>
+  <button id="btnPullMain" class="primary" disabled>📷 Photo Pull</button>
+  <button id="btnExport2">📤 Export Log to Maria</button>
+  <button id="btnRealtime" style="background:#7c2d12;border-color:#f59e0b;color:#fff;font-size:22px;padding:22px" class="more">📞 REALTIME CALL — phone-style, interrupt me anytime</button>
+  <div id="rtState" class="note more" style="text-align:center;font-size:16px;margin-bottom:12px">Realtime: off. Needs brain URL below (wss://…/v1/voice derived automatically).</div>
+  <button id="btnTestVoice" style="background:#065f46;border-color:#065f46;color:#fff;font-size:20px;padding:20px" class="more">🔊 TEST VOICE — tap, you should hear Maria</button>
+  <button id="btnTestTone" style="background:#7c2d12;border-color:#7c2d12;color:#fff;font-size:18px;padding:18px" class="more">🔔 TEST TONE (loud beep) — proves speaker path</button>
+  <button id="btnTestAudioEl" style="background:#4a044e;border-color:#4a044e;color:#fff;font-size:18px;padding:18px" class="more">🎵 TEST AUDIO FILE — proves media playback</button>
+  <div id="voiceDiag" class="note more" style="text-align:left;font-size:14px;margin-bottom:12px;white-space:pre-wrap">🩺 Voice diagnostic: loading…</div>
+  <div class="note more" style="text-align:left;font-size:15px;margin-bottom:12px">🔇 <b>If total silence:</b> 1) Flip the iPhone <b>silent switch OFF</b> (orange showing = muted — this kills web speech on iOS). 2) Volume UP with side buttons while on this page. 3) Control Center → audio output: try <b>iPhone</b> first, then <b>JM91</b> — tell Maria which one you hear. 4) Settings → Bluefy → allow Bluetooth + Microphone. Run TEST TONE, TEST AUDIO FILE, TEST VOICE in order and report which made sound.</div>
+  <button id="btnMicTest" style="background:#1e3a5f;border-color:#1e3a5f;color:#fff;font-size:18px;padding:18px" class="more">🎤 TEST MIC — live level + device check (5s)</button>
+  <button id="btnEchoTest" style="background:#065f46;border-color:#065f46;color:#fff;font-size:20px;padding:20px" class="more">🔁 ECHO TEST — record 3s, hear yourself in the glasses</button>
+  <div class="more" style="height:22px;background:#111827;border:1px solid #374151;border-radius:999px;overflow:hidden;margin-bottom:8px"><div id="micLevelBar" style="height:100%;width:0%;background:#22c55e;transition:width .08s" class="more"></div></div>
+  <div id="micDiag" class="note more" style="text-align:left;font-size:14px;margin-bottom:12px;white-space:pre-wrap">🎤 Mic diagnostic: loading…</div>
+  <div id="voiceTestOut" class="note more" style="text-align:center;font-size:15px;margin-bottom:12px">Voice test results will show here.</div>
+  <div class="note more" style="text-align:center;margin-bottom:12px">🔊 Audio out: your glasses must be the phone's Bluetooth audio output (check Control Center / AirPlay icon → JM91). If Maria speaks from the phone speaker instead, switch output to JM91 there — web pages can't force it on iOS.</div>
+  <div class="note more" style="text-align:center;font-size:19px">📞 <b>Press / hold the AI assistant button once</b> to call Maria — that's the main way now. One press, I greet you and listen.</div>
+  <label class="more"><input type="checkbox" id="chkAiCall" checked class="more"> AI assistant button (1 press) starts a call</label>
+  <div class="note more" style="text-align:center;font-size:15px">Backup: triple-click the photo button (3 presses within 5 seconds). Watch the big counter: 1… 2… 3 CALL.</div>
+  <label class="more"><input type="checkbox" id="chkTripleCall" checked class="more"> Triple-click photo button starts a call (backup)</label>
+  <div class="note more" style="text-align:center;font-size:15px" id="bgStatus">Background: keepalive 5s · auto-reconnect on · wake lock on · silent-audio keepalive on. Keep Bluefy open; if iOS suspends it, we heal on return.</div>
+  <div id="chat" class="more"></div>
+  <div class="row more">
+    <input id="talkText" placeholder="…or type to Maria" style="flex:3" autocomplete="off" class="more">
+    <button id="btnSend" style="flex:1" class="more">Send</button>
   </div>
-  <div id="chat"></div>
-  <div class="row">
-    <input id="talkText" placeholder="…or type to Maria" style="flex:3" autocomplete="off">
-    <button id="btnSend" style="flex:1">Send</button>
-  </div>
-  <label>Brain endpoint (Go backend, POST /v1/ask)
-    <input id="brainUrl" placeholder="https://your-brain/v1/ask" autocomplete="off" autocapitalize="none">
+  <label class="more">Brain endpoint (Go backend, POST /v1/ask)
+    <input id="brainUrl" placeholder="https://your-brain/v1/ask" autocomplete="off" autocapitalize="none" class="more">
   </label>
-  <div class="note">How talking works in v2.2: if the Maria Bridge below is set, Talk (your words as text), the AI button, and pulled photos go to <b>real Maria</b> and her reply is spoken in the glasses (~10–60s, walkie-talkie style). If Bluefy gives live speech recognition, Talk uses it; if not (likely in Bluefy), Talk records you and sends audio to the brain endpoint's /v1/transcribe, then forwards the transcript to Maria. No bridge + no brain URL = recording + echo proof on-page, honest local reply. TTS through JM91 is confirmed working.</div>
-  <label>Maria Bridge URL (real Maria — paste what Maria gives you)
-    <input id="bridgeUrl" placeholder="https://your-bridge (no path needed)" autocomplete="off" autocapitalize="none">
+  <div class="note more">How talking works in v2.2: if the Maria Bridge below is set, Talk (your words as text), the AI button, and pulled photos go to <b>real Maria</b> and her reply is spoken in the glasses (~10–60s, walkie-talkie style). If Bluefy gives live speech recognition, Talk uses it; if not (likely in Bluefy), Talk records you and sends audio to the brain endpoint's /v1/transcribe, then forwards the transcript to Maria. No bridge + no brain URL = recording + echo proof on-page, honest local reply. TTS through JM91 is confirmed working.</div>
+  <label class="more">Maria Bridge URL (real Maria — paste what Maria gives you)
+    <input id="bridgeUrl" placeholder="https://your-bridge (no path needed)" autocomplete="off" autocapitalize="none" class="more">
   </label>
-  <label>Maria Bridge token
-    <input id="bridgeToken" type="password" placeholder="bridge token" autocomplete="off" autocapitalize="none">
+  <label class="more">Maria Bridge token
+    <input id="bridgeToken" type="password" placeholder="bridge token" autocomplete="off" autocapitalize="none" class="more">
   </label>
-  <div id="bridgeState" class="note" style="font-size:15px;margin-bottom:12px">🌉 Maria Bridge: checking…</div>
-  <button id="btnBridgeTest" style="background:#1e3a5f;border-color:#1e3a5f;color:#fff;font-size:18px;padding:18px">🌉 TEST BRIDGE — can this phone reach Maria?</button>
-  <button id="btnExport2">📤 Export Log to Maria (one tap)</button>
-  <button id="btnDash">Show dashboard (hex log, lab, stability) ▾</button>
+  <div id="bridgeState" class="note more" style="font-size:15px;margin-bottom:12px">🌉 Maria Bridge: checking…</div>
+  <button id="btnBridgeTest" style="background:#1e3a5f;border-color:#1e3a5f;color:#fff;font-size:18px;padding:18px" class="more">🌉 TEST BRIDGE — can this phone reach Maria?</button>
+  <button id="btnDash">More ▾</button>
 </div>
 
 <div class="card advanced">
@@ -165,7 +168,7 @@
   <div class="note">Photo button stores the shot on the glasses and reports the file count (0x34/5). Pull downloads it over Channel B (A0/A1 frames, CRC-checked, ACKed). Host trigger below is the app's device-control photo command (0x34/17).</div>
 </div>
 
-<div class="card">
+<div class="card advanced">
   <h2>Photo Pull — Channel B</h2>
   <div class="status" id="pullState">Files on glasses: unknown · Pull: idle</div>
   <div style="height:10px"></div>
@@ -211,7 +214,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v2.4-zerotouch";
+var HOST_VERSION = "v2.5-minimal";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
@@ -271,7 +274,7 @@ function setConnected(on, label){
   else if (!bound) setPlain("Not connected", label + ". Glasses on, Holin closed, tap Connect Glasses.");
   $("btnInfo").disabled = !on;
   $("btnFind").disabled = !on;
-  $("btnPull").disabled = !on;
+  $("btnPull").disabled = !on; var pm=$("btnPullMain"); if(pm) pm.disabled=!on;
   $("btnSyncCount").disabled = !on;
   $("btnTriggerPhoto").disabled = !on;
   updateLabButtons();
@@ -934,6 +937,7 @@ $("btnPhoto").addEventListener("click", function(){
   $("btnTriggerPhoto").click();
 });
 $("btnPull").addEventListener("click", function(){ pullFiles("manual tap"); });
+$("btnPullMain").addEventListener("click", function(){ pullFiles("manual tap"); });
 $("btnSyncCount").addEventListener("click", syncFileCount);
 $("btnTriggerPhoto").addEventListener("click", async function(){
   if (!rxA) { setPlain("Not connected", "Connect the glasses before triggering a photo."); return; }
@@ -1725,7 +1729,7 @@ $("btnConnect2").addEventListener("click", async function(){
 $("btnBind2").addEventListener("click", bind);
 $("btnDash").addEventListener("click", function(){
   var minimal = document.body.classList.toggle("minimal");
-  $("btnDash").textContent = minimal ? "Show dashboard (hex log, lab, stability) ▾" : "Hide dashboard ▴";
+  $("btnDash").textContent = minimal ? "More ▾" : "Less ▴";
 });
 try {
   var savedBrain = localStorage.getItem("jarvisBrainUrl");
