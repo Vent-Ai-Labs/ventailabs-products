@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v1.8 — VentAiLabs</title>
+<title>Jarvis Glasses Host v1.9 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -52,11 +52,11 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v1.8<small>Bind verdict fix (tested). AI button = call Maria (1 press). If you don't see v1.8, close this tab and reopen the ?v=18 link</small></div>
+<div id="versionBanner">✅ VERSION v1.9<small>Voice-out diagnostic ladder. If you don't see v1.9, close this tab and reopen the ?v=19 link</small></div>
 <div id="pressCounter">0<small>photo presses</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v1.8-bindfix</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v1.9-voicefix</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -66,6 +66,10 @@
   <div id="talkSub">Glasses on, Holin closed. Tap Connect once — after that I auto-connect and auto-bind.</div>
   <button id="btnTalk">🎙️ Talk to Maria</button>
   <button id="btnTestVoice" style="background:#065f46;border-color:#065f46;color:#fff;font-size:20px;padding:20px">🔊 TEST VOICE — tap, you should hear Maria</button>
+  <button id="btnTestTone" style="background:#7c2d12;border-color:#7c2d12;color:#fff;font-size:18px;padding:18px">🔔 TEST TONE (loud beep) — proves speaker path</button>
+  <button id="btnTestAudioEl" style="background:#4a044e;border-color:#4a044e;color:#fff;font-size:18px;padding:18px">🎵 TEST AUDIO FILE — proves media playback</button>
+  <div id="voiceDiag" class="note" style="text-align:left;font-size:14px;margin-bottom:12px;white-space:pre-wrap">🩺 Voice diagnostic: loading…</div>
+  <div class="note" style="text-align:left;font-size:15px;margin-bottom:12px">🔇 <b>If total silence:</b> 1) Flip the iPhone <b>silent switch OFF</b> (orange showing = muted — this kills web speech on iOS). 2) Volume UP with side buttons while on this page. 3) Control Center → audio output: try <b>iPhone</b> first, then <b>JM91</b> — tell Maria which one you hear. 4) Settings → Bluefy → allow Bluetooth + Microphone. Run TEST TONE, TEST AUDIO FILE, TEST VOICE in order and report which made sound.</div>
   <button id="btnMicTest" style="background:#1e3a5f;border-color:#1e3a5f;color:#fff;font-size:18px;padding:18px">🎤 TEST MIC — tap, say “Maria can you hear me”</button>
   <div id="voiceTestOut" class="note" style="text-align:center;font-size:15px;margin-bottom:12px">Voice test results will show here.</div>
   <div class="note" style="text-align:center;margin-bottom:12px">🔊 Audio out: your glasses must be the phone's Bluetooth audio output (check Control Center / AirPlay icon → JM91). If Maria speaks from the phone speaker instead, switch output to JM91 there — web pages can't force it on iOS.</div>
@@ -131,7 +135,7 @@
   <label><input type="checkbox" id="chkRebind" checked> Auto-rebind after reconnect</label>
   <label><input type="checkbox" id="chkWake" checked> Keep screen awake (Wake Lock) while connected</label>
   <label><input type="checkbox" id="chkAudioKeep" checked> Silent-audio keepalive (helps stop iOS suspending this page)</label>
-  <div class="note">⚠️ Honest limit: iOS/Bluefy may still suspend Bluetooth/JavaScript when this page is backgrounded or the phone locks — no web page can fully prevent that, and timers stop when iOS freezes the page. v1.8 stacks every mitigation: 5s keepalive, aggressive auto-reconnect + auto-rebind, Wake Lock, silent-audio session, watchdog, and instant heal + rebind when you return to the page. Drops should heal in seconds, not stay dead. True always-on background (locked phone, other apps in front, for hours) needs the native app (phase two, CoreBluetooth background mode). Tip: allow background connections in the device picker, keep Bluefy in front during Watch Live when you can.</div>
+  <div class="note">⚠️ Honest limit: iOS/Bluefy may still suspend Bluetooth/JavaScript when this page is backgrounded or the phone locks — no web page can fully prevent that, and timers stop when iOS freezes the page. v1.9 stacks every mitigation: 5s keepalive, aggressive auto-reconnect + auto-rebind, Wake Lock, silent-audio session, watchdog, and instant heal + rebind when you return to the page. Drops should heal in seconds, not stay dead. True always-on background (locked phone, other apps in front, for hours) needs the native app (phase two, CoreBluetooth background mode). Tip: allow background connections in the device picker, keep Bluefy in front during Watch Live when you can.</div>
 </div>
 
 <div class="card advanced">
@@ -194,7 +198,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v1.8-bindfix";
+var HOST_VERSION = "v1.9-voicefix";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
@@ -862,7 +866,7 @@ function beep(freq, ms){
     if (sharedAudioCtx.resume) sharedAudioCtx.resume();
     var osc = sharedAudioCtx.createOscillator(), gain = sharedAudioCtx.createGain();
     osc.frequency.value = freq || 880; osc.type = "sine";
-    gain.gain.setValueAtTime(0.25, sharedAudioCtx.currentTime);
+    gain.gain.setValueAtTime(0.6, sharedAudioCtx.currentTime);
     gain.gain.exponentialRampToValueAtTime(0.001, sharedAudioCtx.currentTime + (ms || 180) / 1000);
     osc.connect(gain); gain.connect(sharedAudioCtx.destination);
     osc.start(); osc.stop(sharedAudioCtx.currentTime + (ms || 180) / 1000);
@@ -934,22 +938,99 @@ function bubble(who, text){
   $("chat").appendChild(d);
   d.scrollIntoView({behavior:"smooth", block:"nearest"});
 }
-function speak(text){
+// ---------- v1.9 voice-out ladder + diagnostics ----------
+// Research: Bluefy is WKWebView; iOS exposes speechSynthesis there, but
+// (a) first speak() must be inside the tap handler — any await before it
+//     loses the user gesture and iOS silently drops it (v1.8 TEST VOICE
+//     awaited setSinkId enumeration first: likely root cause),
+// (b) empty warm-up utterance + cancel()-then-speak same tick can wedge
+//     the queue, (c) ring/silent switch mutes speechSynthesis while
+//     <audio> still plays (WebKit bug 333519), (d) voices arrive late.
+var voiceDiagState = { synth: "?", voices: "?", ctx: "?", lastTts: "none yet", tone: "not tested", audioEl: "not tested", outputs: "not enumerated" };
+function updateVoiceDiag(){
+  var el = $("voiceDiag"); if (!el) return;
+  el.textContent = "🩺 Voice diagnostic\n" +
+    "• speechSynthesis: " + voiceDiagState.synth + " · voices: " + voiceDiagState.voices + "\n" +
+    "• AudioContext: " + voiceDiagState.ctx + "\n" +
+    "• Last TTS event: " + voiceDiagState.lastTts + "\n" +
+    "• TEST TONE: " + voiceDiagState.tone + "\n" +
+    "• TEST AUDIO FILE: " + voiceDiagState.audioEl + "\n" +
+    "• Outputs: " + voiceDiagState.outputs;
+}
+function setAudioSessionPlayback(){
+  try { if (navigator.audioSession) { navigator.audioSession.type = "playback"; log("SYS", "navigator.audioSession.type=playback set."); } } catch (e) { log("SYS", "audioSession set failed: " + e.message); }
+}
+function pickVoice(){
   try {
-    if (!("speechSynthesis" in window)) {
-      log("SYS", "TTS unavailable in this browser — Maria's words are on screen only.");
-      bubble("maria", "(voice unavailable in Bluefy — reading on screen) " + text);
-      return;
-    }
-    speechSynthesis.cancel();
-    var u = new SpeechSynthesisUtterance(text);
-    u.rate = 1.02;
-    u.onerror = function(ev){ log("SYS", "TTS error: " + (ev.error || "unknown") + " — check audio output is JM91, tap TEST VOICE."); };
-    u.onstart = function(){ log("SYS", "TTS speaking (" + text.length + " chars)."); };
-    speechSynthesis.speak(u);
-    // iOS quirk: synthesis can stall paused; nudge it.
-    setTimeout(function(){ try { if (speechSynthesis.paused) speechSynthesis.resume(); } catch (e) {} }, 300);
-  } catch (e) { log("SYS", "TTS failed: " + e.message); }
+    var vs = speechSynthesis.getVoices() || [];
+    voiceDiagState.voices = vs.length + (vs.length ? " (" + vs.slice(0,3).map(function(v){return v.name;}).join(", ") + ")" : "");
+    var en = vs.filter(function(v){ return /^en[-_]/i.test(v.lang || ""); });
+    var pool = en.length ? en : vs;
+    var pref = pool.filter(function(v){ return /premium|enhanced|samantha|ava|allison/i.test(v.name || ""); })[0];
+    return pref || pool[0] || null;
+  } catch (e) { return null; }
+}
+var speakSeq = 0;
+function speak(text){
+  var mySeq = ++speakSeq;
+  setAudioSessionPlayback();
+  if (!("speechSynthesis" in window)) {
+    voiceDiagState.synth = "MISSING in this browser"; voiceDiagState.lastTts = "unavailable";
+    updateVoiceDiag();
+    log("SYS", "TTS unavailable — trying brain /v1/tts fallback.");
+    bubble("maria", text);
+    brainTtsFallback(text, "no speechSynthesis");
+    return;
+  }
+  voiceDiagState.synth = "present";
+  try {
+    // Only cancel if something is actually queued — cancel()+speak() in the
+    // same tick is a known iOS wedge. Never speak an empty warm-up.
+    if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+    var chunks = String(text).match(/[^.!?]+[.!?]*/g) || [String(text)];
+    var started = false;
+    voiceDiagState.lastTts = "queued, waiting for onstart…"; updateVoiceDiag();
+    chunks.forEach(function(chunk, idx){
+      var u = new SpeechSynthesisUtterance(chunk.trim());
+      u.lang = "en-US"; u.rate = 1.0; u.pitch = 1.0; u.volume = 1.0;
+      var v = pickVoice(); if (v) u.voice = v;
+      u.onstart = function(){ started = true; voiceDiagState.lastTts = "onstart ✓ speaking"; updateVoiceDiag(); log("SYS", "TTS onstart (chunk " + (idx+1) + "/" + chunks.length + ")."); };
+      u.onend = function(){ voiceDiagState.lastTts = "onend ✓ finished"; updateVoiceDiag(); log("SYS", "TTS onend."); };
+      u.onerror = function(ev){ voiceDiagState.lastTts = "onerror: " + (ev.error || "unknown"); updateVoiceDiag(); log("SYS", "TTS error: " + (ev.error || "unknown")); if (!started && idx === 0) brainTtsFallback(text, "TTS error " + (ev.error || "")); };
+      speechSynthesis.speak(u);
+    });
+    // Resume nudges (iOS stalls paused) + watchdog: queued-but-never-started
+    // is the silent-switch / gesture-loss signature.
+    [300, 1000, 2000].forEach(function(ms){ setTimeout(function(){ try { if (speechSynthesis.paused) speechSynthesis.resume(); } catch (e) {} }, ms); });
+    setTimeout(function(){
+      if (mySeq !== speakSeq || started) return;
+      voiceDiagState.lastTts = "⚠️ queued 2.5s, onstart NEVER fired (silent switch? gesture lost? Bluefy WKWebView)";
+      updateVoiceDiag();
+      log("SYS", "TTS watchdog: onstart never fired in 2.5s. Flip silent switch OFF, volume up, check output JM91 vs iPhone.");
+      voiceOut("⚠️ Voice queued but never started. Flip the iPhone silent switch OFF (no orange), volume up, then tap TEST VOICE again. If still silent, run TEST TONE + TEST AUDIO FILE and report which made sound.");
+      brainTtsFallback(text, "TTS never started");
+    }, 2500);
+  } catch (e) { voiceDiagState.lastTts = "exception: " + e.message; updateVoiceDiag(); log("SYS", "TTS failed: " + e.message); brainTtsFallback(text, e.message); }
+}
+async function brainTtsFallback(text, why){
+  var url = ($("brainUrl") && $("brainUrl").value || "").trim();
+  if (!url) { log("SYS", "Brain TTS fallback skipped (" + why + "): no brain endpoint set. Beep confirmation instead."); beep(990, 220); return; }
+  var ttsUrl = url.replace(/\/v1\/ask\/?$/, "/v1/tts");
+  try {
+    log("SYS", "Brain TTS fallback (" + why + ") -> " + ttsUrl);
+    var res = await fetch(ttsUrl, { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({text: text}) });
+    if (!res.ok) throw new Error("brain TTS HTTP " + res.status);
+    var blob = await res.blob();
+    var a = new Audio(URL.createObjectURL(blob));
+    a.volume = 1.0;
+    await a.play();
+    voiceDiagState.lastTts = "brain /v1/tts audio playing ✓"; updateVoiceDiag();
+    log("SYS", "Brain TTS audio playing.");
+  } catch (e) {
+    voiceDiagState.lastTts = "brain TTS failed: " + e.message; updateVoiceDiag();
+    log("SYS", "Brain TTS fallback failed: " + e.message + " — beep confirmation.");
+    beep(990, 220);
+  }
 }
 async function askMaria(text){
   if (!text) return;
@@ -1113,13 +1194,8 @@ function unlockAudio(){
     var AC = window.AudioContext || window.webkitAudioContext;
     if (AC) { var ctx = new AC(); if (ctx.resume) ctx.resume(); }
   } catch (e) {}
-  try {
-    if ("speechSynthesis" in window) {
-      var warm = new SpeechSynthesisUtterance("");
-      warm.volume = 0;
-      speechSynthesis.speak(warm);
-    }
-  } catch (e) {}
+  // v1.9: NO empty warm-up utterance — it can wedge the iOS TTS queue.
+  setAudioSessionPlayback();
   log("SYS", "Audio unlocked on first tap (iOS requirement).");
 }
 document.addEventListener("pointerdown", unlockAudio, {once:false});
@@ -1133,29 +1209,63 @@ async function trySetSink(){
     if (typeof probe.setSinkId === "function" && navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
       var devs = await navigator.mediaDevices.enumerateDevices();
       var outs = devs.filter(function(d){ return d.kind === "audiooutput"; });
-      log("SYS", "Audio outputs seen: " + (outs.map(function(d){return d.label || d.deviceId;}).join(", ") || "none labeled"));
+      voiceDiagState.outputs = outs.length + " (" + (outs.map(function(d){return d.label || d.deviceId;}).join(", ") || "unlabeled") + ")"; updateVoiceDiag(); log("SYS", "Audio outputs seen: " + (outs.map(function(d){return d.label || d.deviceId;}).join(", ") || "none labeled"));
       var jm = outs.filter(function(d){ return /JM91/i.test(d.label || ""); })[0];
       if (jm) { await probe.setSinkId(jm.deviceId); log("SYS", "setSinkId -> JM91 OK."); }
       else log("SYS", "setSinkId available but JM91 output not labeled; pick JM91 in Control Center.");
     } else {
-      log("SYS", "setSinkId unavailable in this browser (normal on iOS) — select JM91 as audio output in Control Center.");
+      voiceDiagState.outputs = "setSinkId unavailable (normal iOS) — use Control Center output picker"; updateVoiceDiag(); log("SYS", "setSinkId unavailable in this browser (normal on iOS) — select JM91 as audio output in Control Center.");
     }
   } catch (e) { log("SYS", "setSinkId attempt failed: " + e.message); }
 }
-$("btnTestVoice").addEventListener("click", async function(){
+$("btnTestVoice").addEventListener("click", function(){
+  // v1.9 CRITICAL: speak() synchronously inside the tap handler.
+  // v1.8 awaited trySetSink() first, losing the iOS user gesture.
   unlockAudio();
-  await trySetSink();
   if (!("speechSynthesis" in window)) {
-    voiceOut("❌ speechSynthesis unavailable in Bluefy — Maria cannot speak from this page. Report this exact line.");
+    voiceDiagState.synth = "MISSING"; updateVoiceDiag();
+    voiceOut("❌ speechSynthesis unavailable in Bluefy — Maria cannot speak from this page. Report this exact line, plus TEST TONE / TEST AUDIO FILE results.");
     return;
   }
-  var voices = speechSynthesis.getVoices();
-  log("SYS", "TTS voices available: " + voices.length + (voices.length ? " (" + voices.slice(0,5).map(function(v){return v.name;}).join(", ") + ")" : ""));
-  voiceOut("🔊 Speaking now… you should hear: “I'm here, Angel. Voice test. Can you hear me in the glasses?” (" + voices.length + " voices)");
+  voiceDiagState.synth = "present"; pickVoice(); updateVoiceDiag();
+  voiceOut("🔊 Speaking now… you should hear: “I'm here, Angel. Voice test. Can you hear me in the glasses?” Watch the diagnostic: Last TTS event should become onstart ✓.");
   speak("I'm here, Angel. Voice test. Can you hear me in the glasses?");
+  trySetSink(); // enumeration AFTER speak, never before
+});
+$("btnTestTone").addEventListener("click", function(){
+  unlockAudio(); setAudioSessionPlayback();
+  beep(880, 600); setTimeout(function(){ beep(1320, 600); }, 650);
+  voiceDiagState.tone = "played 880+1320Hz loud — did you hear it? (report yes/no + iPhone or JM91)";
+  voiceDiagState.ctx = sharedAudioCtx ? sharedAudioCtx.state : "none";
+  updateVoiceDiag();
+  voiceOut("🔔 Loud tone played. Heard it? If NO: silent switch OFF, volume up, Control Center output = iPhone, retry. If YES on iPhone but not JM91: output routing. Report exactly.");
+  log("SYS", "TEST TONE played, AudioContext=" + voiceDiagState.ctx);
+});
+$("btnTestAudioEl").addEventListener("click", function(){
+  unlockAudio(); setAudioSessionPlayback();
+  try {
+    // Generate a 0.8s 880Hz WAV in-page, play via <audio> element.
+    // <audio> uses media playback path: plays even with silent switch on.
+    var sr = 22050, n = Math.floor(sr * 0.8), buf = new ArrayBuffer(44 + n * 2), dv = new DataView(buf);
+    function wstr(off, str){ for (var i = 0; i < str.length; i++) dv.setUint8(off + i, str.charCodeAt(i)); }
+    wstr(0, "RIFF"); dv.setUint32(4, 36 + n * 2, true); wstr(8, "WAVEfmt ");
+    dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+    dv.setUint32(24, sr, true); dv.setUint32(28, sr * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+    wstr(36, "data"); dv.setUint32(40, n * 2, true);
+    for (var i = 0; i < n; i++) dv.setInt16(44 + i * 2, Math.floor(0.7 * 32767 * Math.sin(2 * Math.PI * 880 * i / sr)), true);
+    var blob = new Blob([buf], {type: "audio/wav"});
+    var a = new Audio(URL.createObjectURL(blob));
+    a.volume = 1.0;
+    a.onplaying = function(){ voiceDiagState.audioEl = "onplaying ✓ — did you hear it?"; updateVoiceDiag(); log("SYS", "TEST AUDIO FILE onplaying."); };
+    a.onerror = function(){ voiceDiagState.audioEl = "error " + (a.error && a.error.code); updateVoiceDiag(); log("SYS", "TEST AUDIO FILE error."); };
+    var pr = a.play();
+    if (pr && pr.catch) pr.catch(function(e){ voiceDiagState.audioEl = "play() rejected: " + e.message; updateVoiceDiag(); voiceOut("❌ Audio file blocked: " + e.message + " — report this line."); });
+    voiceOut("🎵 Audio file playing (880Hz, 0.8s). Heard it? Report yes/no + iPhone or JM91. This path ignores the silent switch, so if this works but TEST VOICE doesn't, it's the silent switch / speech engine.");
+  } catch (e) { voiceDiagState.audioEl = "exception: " + e.message; updateVoiceDiag(); log("SYS", "TEST AUDIO FILE failed: " + e.message); }
 });
 if ("speechSynthesis" in window) {
   speechSynthesis.onvoiceschanged = function(){
+    pickVoice(); updateVoiceDiag();
     log("SYS", "TTS voices loaded: " + speechSynthesis.getVoices().length);
   };
 }
@@ -1231,6 +1341,7 @@ checkForUpdate();
 setInterval(checkForUpdate, 60000);
 
 if (!navigator.bluetooth) $("noble").style.display = "block";
+voiceDiagState.synth = ("speechSynthesis" in window) ? "present" : "MISSING"; if ("speechSynthesis" in window) pickVoice(); updateVoiceDiag();
 log("SYS", "Jarvis Host " + HOST_VERSION + " ready. Close Holin, wake glasses, tap Connect.");
 autoConnect();
 </script>
