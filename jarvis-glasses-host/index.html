@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v1.9 — VentAiLabs</title>
+<title>Jarvis Glasses Host v2.0 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -52,11 +52,11 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v1.9<small>Voice-out diagnostic ladder. If you don't see v1.9, close this tab and reopen the ?v=19 link</small></div>
+<div id="versionBanner">✅ VERSION v2.0<small>Mic / talk-to-Maria fix. If you don't see v2.0, close this tab and reopen the ?v=20 link</small></div>
 <div id="pressCounter">0<small>photo presses</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v1.9-voicefix</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v2.0-stt</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -70,7 +70,10 @@
   <button id="btnTestAudioEl" style="background:#4a044e;border-color:#4a044e;color:#fff;font-size:18px;padding:18px">🎵 TEST AUDIO FILE — proves media playback</button>
   <div id="voiceDiag" class="note" style="text-align:left;font-size:14px;margin-bottom:12px;white-space:pre-wrap">🩺 Voice diagnostic: loading…</div>
   <div class="note" style="text-align:left;font-size:15px;margin-bottom:12px">🔇 <b>If total silence:</b> 1) Flip the iPhone <b>silent switch OFF</b> (orange showing = muted — this kills web speech on iOS). 2) Volume UP with side buttons while on this page. 3) Control Center → audio output: try <b>iPhone</b> first, then <b>JM91</b> — tell Maria which one you hear. 4) Settings → Bluefy → allow Bluetooth + Microphone. Run TEST TONE, TEST AUDIO FILE, TEST VOICE in order and report which made sound.</div>
-  <button id="btnMicTest" style="background:#1e3a5f;border-color:#1e3a5f;color:#fff;font-size:18px;padding:18px">🎤 TEST MIC — tap, say “Maria can you hear me”</button>
+  <button id="btnMicTest" style="background:#1e3a5f;border-color:#1e3a5f;color:#fff;font-size:18px;padding:18px">🎤 TEST MIC — live level + device check (5s)</button>
+  <button id="btnEchoTest" style="background:#065f46;border-color:#065f46;color:#fff;font-size:20px;padding:20px">🔁 ECHO TEST — record 3s, hear yourself in the glasses</button>
+  <div style="height:22px;background:#111827;border:1px solid #374151;border-radius:999px;overflow:hidden;margin-bottom:8px"><div id="micLevelBar" style="height:100%;width:0%;background:#22c55e;transition:width .08s"></div></div>
+  <div id="micDiag" class="note" style="text-align:left;font-size:14px;margin-bottom:12px;white-space:pre-wrap">🎤 Mic diagnostic: loading…</div>
   <div id="voiceTestOut" class="note" style="text-align:center;font-size:15px;margin-bottom:12px">Voice test results will show here.</div>
   <div class="note" style="text-align:center;margin-bottom:12px">🔊 Audio out: your glasses must be the phone's Bluetooth audio output (check Control Center / AirPlay icon → JM91). If Maria speaks from the phone speaker instead, switch output to JM91 there — web pages can't force it on iOS.</div>
   <div class="note" style="text-align:center;font-size:19px">📞 <b>Press / hold the AI assistant button once</b> to call Maria — that's the main way now. One press, I greet you and listen.</div>
@@ -90,7 +93,7 @@
   <label>Brain endpoint (Go backend, POST /v1/ask)
     <input id="brainUrl" placeholder="https://your-brain/v1/ask" autocomplete="off" autocapitalize="none">
   </label>
-  <div class="note">Honest limits: voice recognition depends on Bluefy supporting the Web Speech API — unproven until you test it. If it doesn't, Talk records audio instead and tells you. Replies speak through your phone audio, which routes to the glasses when they're your Bluetooth audio output. No brain URL set = I answer locally on-page, not the full Maria brain yet.</div>
+  <div class="note">How talking works in v2.0: if Bluefy gives live speech recognition, Talk uses it. If not (likely in Bluefy), Talk records you and sends the audio to the brain endpoint's /v1/transcribe for speech-to-text + answer. No brain URL set = recording + echo proof on-page, honest local reply, not full Maria brain yet. TTS through JM91 is confirmed working.</div>
   <button id="btnExport2">📤 Export Log to Maria (one tap)</button>
   <button id="btnDash">Show dashboard (hex log, lab, stability) ▾</button>
 </div>
@@ -135,7 +138,7 @@
   <label><input type="checkbox" id="chkRebind" checked> Auto-rebind after reconnect</label>
   <label><input type="checkbox" id="chkWake" checked> Keep screen awake (Wake Lock) while connected</label>
   <label><input type="checkbox" id="chkAudioKeep" checked> Silent-audio keepalive (helps stop iOS suspending this page)</label>
-  <div class="note">⚠️ Honest limit: iOS/Bluefy may still suspend Bluetooth/JavaScript when this page is backgrounded or the phone locks — no web page can fully prevent that, and timers stop when iOS freezes the page. v1.9 stacks every mitigation: 5s keepalive, aggressive auto-reconnect + auto-rebind, Wake Lock, silent-audio session, watchdog, and instant heal + rebind when you return to the page. Drops should heal in seconds, not stay dead. True always-on background (locked phone, other apps in front, for hours) needs the native app (phase two, CoreBluetooth background mode). Tip: allow background connections in the device picker, keep Bluefy in front during Watch Live when you can.</div>
+  <div class="note">⚠️ Honest limit: iOS/Bluefy may still suspend Bluetooth/JavaScript when this page is backgrounded or the phone locks — no web page can fully prevent that, and timers stop when iOS freezes the page. v2.0 stacks every mitigation: 5s keepalive, aggressive auto-reconnect + auto-rebind, Wake Lock, silent-audio session, watchdog, and instant heal + rebind when you return to the page. Drops should heal in seconds, not stay dead. True always-on background (locked phone, other apps in front, for hours) needs the native app (phase two, CoreBluetooth background mode). Tip: allow background connections in the device picker, keep Bluefy in front during Watch Live when you can.</div>
 </div>
 
 <div class="card advanced">
@@ -198,7 +201,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v1.9-voicefix";
+var HOST_VERSION = "v2.0-stt";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
@@ -1032,11 +1035,238 @@ async function brainTtsFallback(text, why){
     beep(990, 220);
   }
 }
-async function askMaria(text){
+
+// ---------- v2.0 mic / STT path ----------
+// Angel confirmed TTS through JM91 works (Dec 24). Talking TO Maria did not:
+// Bluefy is WKWebView; SpeechRecognition there is absent/unreliable, and the
+// old fallback recorded then dead-ended. v2.0: prove mic live (level meter +
+// device labels), echo-back loop with no brain, and record -> brain
+// /v1/transcribe (+ask) when a brain endpoint is set. Honest states always.
+var talkState = "idle";
+var micDiagState = { sr: "?", gum: "?", recorder: "?", devices: "not enumerated yet", track: "none yet", level: "not tested", last: "none yet" };
+function updateMicDiag(){
+  var el = $("micDiag"); if (!el) return;
+  el.textContent = "🎤 Mic diagnostic\n" +
+    "• SpeechRecognition: " + micDiagState.sr + "\n" +
+    "• getUserMedia: " + micDiagState.gum + " · MediaRecorder: " + micDiagState.recorder + "\n" +
+    "• Input devices: " + micDiagState.devices + "\n" +
+    "• Live track: " + micDiagState.track + "\n" +
+    "• Level: " + micDiagState.level + "\n" +
+    "• Last mic event: " + micDiagState.last;
+}
+function refreshMicCaps(){
+  micDiagState.sr = (window.SpeechRecognition || window.webkitSpeechRecognition) ? "present (will try, fallback armed)" : "ABSENT in Bluefy — record+transcribe path";
+  micDiagState.gum = (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) ? "present" : "MISSING";
+  micDiagState.recorder = ("MediaRecorder" in window) ? "present" : "MISSING";
+  updateMicDiag();
+}
+function setTalkState(state, sub){
+  talkState = state;
+  var btn = $("btnTalk");
+  var map = {
+    idle:      ["🎙️ Talk to Maria", ""],
+    listening: ["🔴 Listening… tap to stop", "listening"],
+    recording: ["🔴 Recording… tap to stop", "listening"],
+    heard:     ["✅ Heard you…", "thinking"],
+    thinking:  ["💭 Thinking…", "thinking"],
+    replying:  ["🔊 Replying…", "thinking"],
+    echo:      ["🔁 Echo test…", "thinking"]
+  };
+  var m = map[state] || map.idle;
+  if (btn) { btn.textContent = m[0]; btn.className = m[1]; }
+  var main = {idle: (bound ? "Bound ✓" : "Connected"), listening: "Listening…", recording: "Recording…",
+              heard: "Heard you ✓", thinking: "Thinking…", replying: "Replying…", echo: "Echo test"}[state] || state;
+  setPlain(main, sub || "");
+  log("SYS", "Talk state: " + state + (sub ? " — " + sub : ""));
+}
+function deriveBrainPath(path){
+  var url = ($("brainUrl") && $("brainUrl").value || "").trim();
+  if (!url) return "";
+  return url.replace(/\/v1\/(ask|tts|transcribe)\/?$/, path);
+}
+function setMicLevel(pct){
+  var bar = $("micLevelBar"); if (bar) bar.style.width = Math.max(0, Math.min(100, pct)) + "%";
+}
+function startLevelMeter(stream){
+  var peak = 0, timer = null, ctx = null;
+  try {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) throw new Error("no AudioContext");
+    ctx = new AC(); if (ctx.resume) ctx.resume();
+    var src = ctx.createMediaStreamSource(stream);
+    var an = ctx.createAnalyser(); an.fftSize = 512; src.connect(an);
+    var data = new Uint8Array(an.frequencyBinCount || 256);
+    (function tick(){
+      an.getByteTimeDomainData(data);
+      var cur = 0;
+      for (var i = 0; i < data.length; i++) cur = Math.max(cur, Math.abs(data[i] - 128));
+      peak = Math.max(peak, cur);
+      setMicLevel(Math.round(cur / 128 * 100));
+      micDiagState.level = "live " + cur + "/128 · peak " + peak + "/128";
+      updateMicDiag();
+      timer = setTimeout(tick, 100);
+    })();
+  } catch (e) {
+    micDiagState.level = "meter unavailable (" + e.message + ") — recording still attempted";
+    updateMicDiag(); log("SYS", "Mic level meter unavailable: " + e.message);
+  }
+  return { peak: function(){ return peak; },
+           stop: function(){ if (timer) clearTimeout(timer); setMicLevel(0); if (ctx && ctx.close) ctx.close(); } };
+}
+async function openMic(why){
+  refreshMicCaps();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)
+    throw new Error("getUserMedia missing in Bluefy — allow Microphone in Settings → Bluefy");
+  var stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+  var track = stream.getAudioTracks ? stream.getAudioTracks()[0] : null;
+  micDiagState.track = track ? ((track.label || "unlabeled mic") + " · state=" + (track.readyState || "?")) : "no audio track";
+  micDiagState.last = "mic opened (" + why + ")";
+  updateMicDiag();
+  log("SYS", "Mic opened (" + why + "): " + micDiagState.track);
+  // Labels only populate after permission — enumerate now.
+  try {
+    if (navigator.mediaDevices.enumerateDevices) {
+      var devs = await navigator.mediaDevices.enumerateDevices();
+      var ins = devs.filter(function(d){ return d.kind === "audioinput"; });
+      micDiagState.devices = ins.length + " (" + (ins.map(function(d){ return d.label || "unlabeled"; }).join(", ") || "none") + ")";
+      updateMicDiag(); log("SYS", "Audio inputs: " + micDiagState.devices);
+    }
+  } catch (e) { log("SYS", "enumerateDevices failed: " + e.message); }
+  return stream;
+}
+function pickRecorderMime(){
+  if (!("MediaRecorder" in window) || !MediaRecorder.isTypeSupported) return "";
+  var cands = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm", "audio/ogg"];
+  for (var i = 0; i < cands.length; i++) if (MediaRecorder.isTypeSupported(cands[i])) return cands[i];
+  return "";
+}
+function recordStream(stream, maxMs){
+  return new Promise(function(resolve, reject){
+    if (!("MediaRecorder" in window)) { reject(new Error("MediaRecorder missing in Bluefy")); return; }
+    var mime = pickRecorderMime();
+    var rec = mime ? new MediaRecorder(stream, {mimeType: mime}) : new MediaRecorder(stream);
+    recorder = rec; recChunks = [];
+    var stopped = false;
+    rec.ondataavailable = function(ev){ if (ev.data && ev.data.size) recChunks.push(ev.data); };
+    rec.onerror = function(ev){ if (!stopped) { stopped = true; reject(new Error("recorder error " + ((ev && ev.error && ev.error.message) || ""))); } };
+    rec.onstop = function(){
+      if (stopped) return; stopped = true;
+      resolve(new Blob(recChunks, {type: rec.mimeType || mime || "audio/mp4"}));
+    };
+    rec.start(250);
+    if (maxMs) setTimeout(function(){ if (rec.state === "recording") rec.stop(); }, maxMs);
+  });
+}
+async function playBlob(blob, why){
+  var url = URL.createObjectURL(blob);
+  var a = new Audio(url); a.volume = 1.0;
+  micDiagState.last = "playing back " + Math.round(blob.size/1024) + " KB (" + why + ")"; updateMicDiag();
+  log("SYS", "Playing recording back (" + why + ", " + blob.size + " bytes, " + blob.type + ").");
+  await a.play();
+  return a;
+}
+async function transcribeAndAsk(blob){
+  var tUrl = deriveBrainPath("/v1/transcribe");
+  if (!tUrl) return false;
+  setTalkState("thinking", "Sending your voice to the brain for transcription…");
+  try {
+    var ctrl = ("AbortController" in window) ? new AbortController() : null;
+    var timer = ctrl ? setTimeout(function(){ ctrl.abort(); }, 30000) : null;
+    var fd = new FormData();
+    fd.append("audio", blob, "angel-voice." + ((blob.type || "").indexOf("webm") >= 0 ? "webm" : "m4a"));
+    fd.append("brain", "fast");
+    var res = await fetch(tUrl, {method: "POST", body: fd, signal: ctrl ? ctrl.signal : undefined});
+    if (timer) clearTimeout(timer);
+    if (!res.ok) throw new Error("brain transcribe HTTP " + res.status);
+    var data = await res.json();
+    var transcript = data.transcript || data.text || "";
+    var reply = data.reply || data.answer || "";
+    micDiagState.last = "brain transcribe ✓" + (transcript ? " heard: " + transcript : ""); updateMicDiag();
+    log("SYS", "Brain transcribe reply: transcript=" + JSON.stringify(transcript) + " reply=" + JSON.stringify(reply));
+    if (transcript) bubble("you", transcript);
+    if (reply) {
+      setTalkState("replying", "Answering in your glasses…");
+      bubble("maria", reply); speak(reply);
+      setTalkState("idle", "Tap Talk and speak. I answer out loud.");
+    } else if (transcript) {
+      await askMaria(transcript, true);
+    } else {
+      var msg = "Brain heard audio but returned no transcript. Try again closer to the mic.";
+      bubble("maria", msg); speak(msg); setTalkState("idle", msg);
+    }
+    return true;
+  } catch (e) {
+    micDiagState.last = "brain transcribe failed: " + e.message; updateMicDiag();
+    log("SYS", "Brain transcribe failed: " + e.message);
+    var msg2 = "I recorded you, Angel, but couldn't reach the brain transcription endpoint (" + e.message + "). Check the brain URL. Playing your recording back so you know the mic worked.";
+    bubble("maria", msg2); speak(msg2);
+    try { await playBlob(blob, "transcribe-failed proof"); } catch (e2) {}
+    setTalkState("idle", "Mic works; brain transcribe unreachable. Check brain URL.");
+    return true; // handled honestly, no pretend transcript
+  }
+}
+async function echoTest(){
+  if (listening) return;
+  unlockAudio();
+  try {
+    var stream = await openMic("echo test");
+    var meter = startLevelMeter(stream);
+    listening = true;
+    setTalkState("echo", "Recording 3 seconds — say Maria can you hear me…");
+    voiceOut("🔁 Echo test recording 3s… speak now. Watch the green level bar move.");
+    var blob = await recordStream(stream, 3000);
+    meter.stop();
+    stream.getTracks().forEach(function(t){ t.stop(); });
+    listening = false;
+    var peak = meter.peak();
+    micDiagState.last = "echo recorded " + Math.round(blob.size/1024) + " KB, peak " + peak + "/128"; updateMicDiag();
+    setTalkState("echo", "Playing your voice back through the glasses…");
+    voiceOut("🔁 Playing back (" + Math.round(blob.size/1024) + " KB, mic peak " + peak + "/128). If you hear yourself in JM91, mic→speaker loop is proven, no brain needed.");
+    await playBlob(blob, "echo test");
+    if (peak > 8) speak("Echo works, Angel. I heard you at peak level " + peak + ".");
+    else voiceOut("⚠️ Echo recorded but mic peak was " + peak + "/128 (near silent). Check: glasses mic vs phone mic, Settings → Bluefy → Microphone, speak closer, retry.");
+    setTalkState("idle", "Echo done. Tap Talk to speak to Maria.");
+  } catch (e) {
+    listening = false;
+    micDiagState.last = "echo failed: " + e.message; updateMicDiag();
+    voiceOut("❌ Echo test failed: " + e.message + ". Settings → Bluefy → Microphone ON, then retry. Report this exact line.");
+    setTalkState("idle", "Echo failed: " + e.message);
+    log("SYS", "Echo test failed: " + e.message);
+  }
+}
+async function micDiagnostic(){
+  if (listening) { voiceOut("Mic already in use — stop Talk first."); return; }
+  unlockAudio(); refreshMicCaps(); listening = true;
+  try {
+    var stream = await openMic("mic diagnostic");
+    var meter = startLevelMeter(stream);
+    voiceOut("🎤 Mic open 5s — talk now. Watch the green bar + diagnostic: device label tells us glasses mic vs phone mic.");
+    setTalkState("listening", "Mic diagnostic: speak for 5 seconds…");
+    await new Promise(function(r){ setTimeout(r, 5000); });
+    var peak = meter.peak(); meter.stop();
+    stream.getTracks().forEach(function(t){ t.stop(); });
+    micDiagState.level = "peak " + peak + "/128"; micDiagState.last = "diagnostic done, peak " + peak; updateMicDiag();
+    if (peak > 8) {
+      voiceOut("✅ Mic works (peak " + peak + "/128) on: " + micDiagState.track + ". SpeechRecognition: " + micDiagState.sr + ". Next: ECHO TEST, then Talk.");
+      speak("Mic works, Angel. Peak level " + peak + ".");
+    } else {
+      voiceOut("❌ Mic near-silent (peak " + peak + "/128) on: " + micDiagState.track + ". Allow Microphone for Bluefy, check which mic iOS picked, speak closer, retry.");
+    }
+    listening = false;
+    setTalkState("idle", "Mic diagnostic done. Tap Talk or ECHO TEST.");
+  } catch (e) {
+    listening = false;
+    micDiagState.last = "diagnostic failed: " + e.message; updateMicDiag();
+    voiceOut("❌ Mic blocked: " + e.message + ". Settings → Bluefy → Microphone ON, then retry. Report this exact line.");
+    setTalkState("idle", "Mic blocked: " + e.message);
+  }
+}
+
+async function askMaria(text, alreadyBubbled){
   if (!text) return;
-  bubble("you", text);
-  setPlain(bound ? "Bound ✓" : "Connected", "Thinking…");
-  $("btnTalk").className = "thinking";
+  if (!alreadyBubbled) bubble("you", text);
+  setTalkState("heard", "Heard: " + text);
+  setTalkState("thinking", "Thinking…");
   var url = $("brainUrl").value.trim();
   var reply = null;
   if (url) {
@@ -1060,12 +1290,13 @@ async function askMaria(text){
   } else {
     reply = "I'm in your glasses, Angel — " + (bound ? "bound and listening" : "connected, tap Bind") + ". Full brain answers need the brain endpoint set below; until then this is me on-page confirming the pipe works. You said: " + text;
   }
-  $("btnTalk").className = "";
   bubble("maria", reply);
+  setTalkState("replying", "Answering in your glasses…");
   speak(reply);
-  setPlain(bound ? "Bound ✓" : "Connected", "Tap Talk and speak. I answer out loud.");
+  setTalkState("idle", "Tap Talk and speak. I answer out loud.");
 }
-function startListening(){
+function startListening(allowFallback){
+  if (allowFallback === undefined) allowFallback = true;
   var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { startRecordingFallback(); return; }
   try {
@@ -1083,50 +1314,57 @@ function startListening(){
       setPlain("Listening…", interim || finalText || "Speak now");
     };
     recognition.onerror = function(ev){
-      listening = false; $("btnTalk").className = ""; $("btnTalk").textContent = "🎙️ Talk to Maria";
+      listening = false;
+      micDiagState.last = "SpeechRecognition error: " + ev.error; updateMicDiag();
       log("SYS", "SpeechRecognition error: " + ev.error + " — falling back to recording.");
-      if (ev.error === "not-allowed" || ev.error === "service-not-allowed" || ev.error === "audio-capture") startRecordingFallback();
-      else setPlain(bound ? "Bound ✓" : "Connected", "Didn't catch that (" + ev.error + "). Tap Talk again, or type below.");
+      if (allowFallback) startRecordingFallback();
+      else setTalkState("idle", "Didn't catch that (" + ev.error + "). Tap Talk again, or type below.");
     };
     recognition.onend = function(){
-      listening = false; $("btnTalk").className = ""; $("btnTalk").textContent = "🎙️ Talk to Maria";
-      if (finalText.trim()) askMaria(finalText.trim());
-      else { log("SYS", "STT ended with no transcript."); setPlain(bound ? "Bound ✓" : "Connected", "Didn't catch that — press the AI button and speak again, or type below."); }
+      listening = false;
+      if (finalText.trim()) { setTalkState("heard", "Heard: " + finalText.trim() + ""); askMaria(finalText.trim()); }
+      else if (allowFallback) { log("SYS", "STT ended with no transcript — recording fallback."); micDiagState.last = "STT no transcript — recording fallback"; updateMicDiag(); startRecordingFallback(); }
+      else { log("SYS", "STT ended with no transcript."); setTalkState("idle", "Didn't catch that — press the AI button and speak again, or type below."); }
     };
     recognition.start();
     listening = true;
-    $("btnTalk").className = "listening";
-    $("btnTalk").textContent = "🔴 Listening… tap to stop";
-    setPlain("Listening…", "Speak now, Angel.");
+    micDiagState.last = "SpeechRecognition listening"; updateMicDiag();
+    setTalkState("listening", "Speak now, Angel.");
   } catch (e) {
     log("SYS", "SpeechRecognition start failed: " + e.message);
     startRecordingFallback();
   }
 }
 async function startRecordingFallback(){
-  // Bluefy may not expose SpeechRecognition: record audio honestly instead of pretending.
+  // Bluefy STT absent/broken: record with live meter, then brain transcribe
+  // if endpoint set; otherwise honest playback proof + local reply.
   if (recorder && recorder.state === "recording") { recorder.stop(); return; }
   try {
-    var stream = await navigator.mediaDevices.getUserMedia({audio: true});
-    recChunks = [];
-    recorder = new MediaRecorder(stream);
-    recorder.ondataavailable = function(ev){ if (ev.data.size) recChunks.push(ev.data); };
-    recorder.onstop = async function(){
-      stream.getTracks().forEach(function(t){ t.stop(); });
-      listening = false; $("btnTalk").className = ""; $("btnTalk").textContent = "🎙️ Talk to Maria";
-      var blob = new Blob(recChunks, {type: recorder.mimeType || "audio/mp4"});
-      log("SYS", "Recorded " + blob.size + " bytes (" + blob.type + "). SpeechRecognition unavailable in Bluefy; brain STT not wired yet.");
-      var msg = "Bluefy didn't give me speech recognition, so I recorded you (" + Math.round(blob.size/1024) + " KB) instead of pretending. Type below for now — brain speech-to-text is the next wire.";
-      bubble("maria", msg); speak(msg);
-      setPlain(bound ? "Bound ✓" : "Connected", "Recording saved in log. Type below, or test Talk again.");
-    };
-    recorder.start();
+    var stream = await openMic("talk recording");
+    var meter = startLevelMeter(stream);
     listening = true;
-    $("btnTalk").className = "listening";
-    $("btnTalk").textContent = "🔴 Recording… tap to stop";
-    setPlain("Recording…", "Speech recognition unavailable here — recording audio. Tap to stop.");
+    setTalkState("recording", "Recording — speak, then tap Talk to stop. Watch the green level bar.");
+    var blob = await recordStream(stream, 0);
+    var peak = meter.peak(); meter.stop();
+    stream.getTracks().forEach(function(t){ t.stop(); });
+    listening = false;
+    micDiagState.last = "recorded " + Math.round(blob.size/1024) + " KB (" + blob.type + "), peak " + peak + "/128";
+    updateMicDiag();
+    log("SYS", "Recorded " + blob.size + " bytes (" + blob.type + "), mic peak " + peak + "/128.");
+    setTalkState("heard", "Recorded " + Math.round(blob.size/1024) + " KB, mic peak " + peak + "/128.");
+    if (await transcribeAndAsk(blob)) return;
+    var msg = peak > 8
+      ? "I recorded you, Angel (" + Math.round(blob.size/1024) + " KB, mic peak " + peak + "). No brain endpoint is set yet, so I can't transcribe on-page — playing your voice back as proof, then set the brain URL below for real answers."
+      : "Recording was near-silent (mic peak " + peak + "/128). Check Settings → Bluefy → Microphone and which mic iOS picked in the diagnostic, then retry.";
+    bubble("maria", msg);
+    setTalkState("replying", "Playing your recording back…");
+    try { await playBlob(blob, "talk proof, no brain endpoint"); } catch (e) {}
+    speak(msg);
+    setTalkState("idle", "Mic proof done. Set brain URL for transcription, or type below.");
   } catch (e) {
-    setPlain(bound ? "Bound ✓" : "Connected", "Mic blocked: " + e.message + ". Allow microphone for Bluefy, or type below.");
+    listening = false;
+    micDiagState.last = "record failed: " + e.message; updateMicDiag();
+    setTalkState("idle", "Mic blocked: " + e.message + ". Allow microphone for Bluefy, or type below.");
     log("SYS", "Mic/record failed: " + e.message);
   }
 }
@@ -1269,55 +1507,9 @@ if ("speechSynthesis" in window) {
     log("SYS", "TTS voices loaded: " + speechSynthesis.getVoices().length);
   };
 }
-$("btnMicTest").addEventListener("click", async function(){
-  unlockAudio();
-  var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (SR) {
-    voiceOut("🎤 Listening… say “Maria can you hear me”");
-    try {
-      var rec = new SR();
-      rec.lang = "en-US"; rec.interimResults = true; rec.continuous = false;
-      rec.onresult = function(ev){
-        var txt = "";
-        for (var i = 0; i < ev.results.length; i++) txt += ev.results[i][0].transcript;
-        voiceOut("🎤 Heard: “" + txt + "”");
-        if (ev.results[ev.results.length-1].isFinal) {
-          voiceOut("✅ Mic works. Maria heard: “" + txt + "”");
-          speak("I heard you, Angel. You said: " + txt);
-        }
-      };
-      rec.onerror = function(ev){ voiceOut("❌ Mic recognition error: " + ev.error + " — trying raw mic level test…"); micLevelTest(); };
-      rec.start();
-    } catch (e) { voiceOut("❌ Mic start failed: " + e.message + " — trying raw mic level test…"); micLevelTest(); }
-  } else {
-    voiceOut("⚠️ SpeechRecognition unavailable in Bluefy — running raw mic test instead (proves mic, no transcript).");
-    micLevelTest();
-  }
-});
-async function micLevelTest(){
-  try {
-    var stream = await navigator.mediaDevices.getUserMedia({audio:true});
-    var AC = window.AudioContext || window.webkitAudioContext;
-    var ctx = new AC(); if (ctx.resume) await ctx.resume();
-    var src = ctx.createMediaStreamSource(stream);
-    var an = ctx.createAnalyser(); an.fftSize = 512; src.connect(an);
-    var data = new Uint8Array(an.frequencyBinCount);
-    var peak = 0, start = Date.now();
-    voiceOut("🎤 Mic open — talk for 5 seconds…");
-    (function tick(){
-      an.getByteTimeDomainData(data);
-      for (var i = 0; i < data.length; i++) peak = Math.max(peak, Math.abs(data[i]-128));
-      if (Date.now() - start < 5000) requestAnimationFrame(tick);
-      else {
-        stream.getTracks().forEach(function(t){ t.stop(); });
-        if (peak > 8) { voiceOut("✅ Mic works (peak level " + peak + "/128) — but no live transcript in Bluefy. Maria hears audio; brain STT is the next wire."); speak("Mic works, Angel. I can hear audio, transcript needs the brain."); }
-        else voiceOut("❌ Mic silent (peak " + peak + "/128). Allow microphone for Bluefy in Settings, and check glasses mic / phone mic.");
-      }
-    })();
-  } catch (e) {
-    voiceOut("❌ Mic blocked: " + e.message + ". Settings → Bluefy → Microphone ON, then retry.");
-  }
-}
+$("btnMicTest").addEventListener("click", micDiagnostic);
+$("btnEchoTest").addEventListener("click", echoTest);
+async function micLevelTest(){ return micDiagnostic(); }
 
 // Auto-update check: fetch own page no-store, compare version marker, prompt reload.
 async function checkForUpdate(){
@@ -1341,7 +1533,7 @@ checkForUpdate();
 setInterval(checkForUpdate, 60000);
 
 if (!navigator.bluetooth) $("noble").style.display = "block";
-voiceDiagState.synth = ("speechSynthesis" in window) ? "present" : "MISSING"; if ("speechSynthesis" in window) pickVoice(); updateVoiceDiag();
+voiceDiagState.synth = ("speechSynthesis" in window) ? "present" : "MISSING"; if ("speechSynthesis" in window) pickVoice(); updateVoiceDiag(); refreshMicCaps();
 log("SYS", "Jarvis Host " + HOST_VERSION + " ready. Close Holin, wake glasses, tap Connect.");
 autoConnect();
 </script>
