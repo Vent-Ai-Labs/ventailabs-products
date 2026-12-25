@@ -43,7 +43,7 @@
 </head>
 <body class="minimal">
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v1.2-talk</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v1.4-triplecall</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -51,6 +51,8 @@
   <div id="plainStatus">Not connected</div>
   <div id="talkSub">Glasses on, Holin closed. Tap Connect once — after that I auto-connect and auto-bind.</div>
   <button id="btnTalk">🎙️ Talk to Maria</button>
+  <div class="note" style="text-align:center">📞 <b>Triple-click the photo button</b> on the glasses to call Maria — no phone tapping.</div>
+  <label><input type="checkbox" id="chkTripleCall" checked> Triple-click photo button starts a call</label>
   <div class="row">
     <button class="primary" id="btnConnect2">Connect Glasses</button>
     <button class="primary" id="btnBind2" disabled>Bind</button>
@@ -120,7 +122,22 @@
     </select>
     <button id="btnVideo" style="flex:1">🎥 Take Video</button>
   </div>
-  <div class="note">Honest status: capture is button-initiated on the glasses; no host trigger found yet in the protocol. These buttons log intent with timestamps. Press the photo button on the glasses — media pulls over Channel B once bound.</div>
+  <div class="note">Photo button stores the shot on the glasses and reports the file count (0x34/5). Pull downloads it over Channel B (A0/A1 frames, CRC-checked, ACKed). Host trigger below is the app's device-control photo command (0x34/17).</div>
+</div>
+
+<div class="card">
+  <h2>Photo Pull — Channel B</h2>
+  <div class="status" id="pullState">Files on glasses: unknown · Pull: idle</div>
+  <div style="height:10px"></div>
+  <button class="primary" id="btnPull" disabled>⬇️ Pull Photos From Glasses</button>
+  <div class="row">
+    <button id="btnSyncCount" disabled>Sync File Count</button>
+    <button id="btnTriggerPhoto" disabled>📸 Trigger Photo</button>
+  </div>
+  <label><input type="checkbox" id="chkAutoPull" checked> Auto-pull after bind / new photo</label>
+  <div id="pullProgress" class="note"></div>
+  <img id="pullImg" alt="Pulled glasses photo" style="display:none;width:100%;border-radius:12px;margin-top:10px">
+  <a id="pullDownload" style="display:none;color:var(--accent2);font-weight:600" download>⬇️ Download pulled file</a>
 </div>
 
 <div class="card advanced">
@@ -154,7 +171,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v1.2-talk";
+var HOST_VERSION = "v1.4-triplecall";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
@@ -204,6 +221,9 @@ function setConnected(on, label){
   else if (!bound) setPlain("Not connected", label + ". Glasses on, Holin closed, tap Connect Glasses.");
   $("btnInfo").disabled = !on;
   $("btnFind").disabled = !on;
+  $("btnPull").disabled = !on;
+  $("btnSyncCount").disabled = !on;
+  $("btnTriggerPhoto").disabled = !on;
   updateLabButtons();
 }
 function updateLabButtons(){
@@ -266,7 +286,7 @@ function startKeepalive(){
   if (!$("chkKeepalive").checked) return;
   var secs = parseInt($("keepSecs").value, 10) || 15;
   keepTimer = setInterval(function(){
-    if (!rxA || !device || !device.gatt.connected) return;
+    if (!rxA || !device || !device.gatt.connected || pulling) return;
     var cmd = $("keepCmd").value === "heartbeat" ? "EA0003000B02" : "AB0004FF928001";
     writeChunked(rxA, parseHex(cmd), "TX").catch(function(e){
       log("SYS", "Keepalive failed (link may be dropping): " + e.message);
@@ -280,12 +300,127 @@ function onNotify(channel){
   return function(event){
     lastSeenAt = Date.now();
     var bytes = new Uint8Array(event.target.value.buffer);
-    log("RX", channel + " " + hex(bytes) + "  |" + ascii(bytes) + "|");
+    if (channel === "B" && bytes.length > 24) {
+      log("RX", "B " + hex(bytes.slice(0, 12)) + "… (" + bytes.length + "B media frame)");
+    } else {
+      log("RX", channel + " " + hex(bytes) + "  |" + ascii(bytes) + "|");
+    }
     parseFrame(channel, bytes);
   };
 }
 
+// ---------- Photo pull (FILE_TRANS, proven in Holin APK) ----------
+// Count: host EA000400340500 (syncFileCount type0) -> glasses EA .. 00 34 05 <type> <count u32BE>
+// Pull:  host EA0003004301 (fileStartCheck) -> glasses EA .. 00 43 01 <state> <count>
+//        then glasses push A0 head + A1 blocks on channel B; host ACKs B0/B1 on 0012.
+var fileCount = null, pulling = false, pullFile = null;
+function crc16(bytes){ // CRC-16/MODBUS init FFFF (BleUtil.crcTable)
+  var crc = 0xFFFF;
+  for (var i = 0; i < bytes.length; i++) {
+    crc ^= bytes[i];
+    for (var j = 0; j < 8; j++) crc = (crc & 1) ? ((crc >> 1) ^ 0xA001) : (crc >> 1);
+  }
+  return crc & 0xFFFF;
+}
+function u16be(b, o){ return (b[o] << 8) | b[o + 1]; }
+function u32be(b, o){ return ((b[o] << 24) >>> 0) + (b[o + 1] << 16) + (b[o + 2] << 8) + b[o + 3]; }
+function setPullState(msg){
+  $("pullState").textContent = "Files on glasses: " + (fileCount === null ? "unknown" : fileCount) + " · Pull: " + msg;
+}
+async function syncFileCount(){
+  if (!rxA) return;
+  log("SYS", "Sync file count (EA000400340500)…");
+  await writeChunked(rxA, parseHex("EA000400340500"), "TX");
+}
+async function pullFiles(why){
+  if (!rxA || pulling) { if (pulling) log("SYS", "Pull already running."); return; }
+  pulling = true; setPullState("starting (" + why + ")…");
+  log("SYS", "File pull start check (EA0003004301) — " + why);
+  try { await writeChunked(rxA, parseHex("EA0003004301"), "TX"); }
+  catch (e) { pulling = false; setPullState("failed: " + e.message); }
+  setTimeout(function(){
+    if (pulling && !pullFile) { pulling = false; setPullState("no transfer started — export log"); log("SYS", "Pull timeout: no A0 head within 20s."); }
+  }, 20000);
+}
+async function ackB(bytes){
+  if (!rxB) { log("SYS", "ACK skipped — no channel B write char."); return; }
+  await rxB.writeValueWithoutResponse(bytes);
+  log("TX", "B " + hex(bytes) + " (file ACK)");
+}
+function finishPullFile(ok){
+  var f = pullFile; pullFile = null; pulling = false;
+  if (!f) return;
+  var blob = new Blob([f.data], { type: "application/octet-stream" });
+  var url = URL.createObjectURL(blob);
+  var dl = $("pullDownload");
+  dl.href = url; dl.download = f.name || "glasses-file.bin";
+  dl.textContent = "⬇️ Download " + (f.name || "file") + " (" + f.data.length + "B, " + f.type + ")";
+  dl.style.display = "block";
+  var isImg = /\.(jpe?g|png)$/i.test(f.name || "") || f.type === "glasses_pic" ||
+    (f.data[0] === 0xFF && f.data[1] === 0xD8) || (f.data[0] === 0x89 && f.data[1] === 0x50);
+  if (isImg) { var img = $("pullImg"); img.src = url; img.style.display = "block"; }
+  $("pullProgress").textContent = (ok ? "✅ Pulled " : "⚠️ Pulled with CRC warning: ") + f.name + " · " + f.data.length + "B · " + f.type;
+  setPullState(ok ? "done ✓" : "done (CRC warn)");
+  log("SYS", "FILE " + (ok ? "OK" : "CRC-WARN") + " " + f.name + " " + f.data.length + "B type=" + f.type);
+  if (fileCount !== null && fileCount > 1 && $("chkAutoPull").checked) {
+    fileCount--; setPullState("more files — pulling next…");
+    setTimeout(function(){ pullFiles("next file"); }, 1200);
+  } else { setTimeout(syncFileCount, 800); }
+}
+async function handleFileFrame(b){
+  if (b[0] === 0xA0 && b.length >= 11) { // head
+    var headLen = u16be(b, 5), headCrc = u16be(b, 7);
+    var head = b.slice(9, 9 + headLen);
+    var crcOk = crc16(head) === headCrc;
+    var p = 0, fileTypeByte = head[p++];
+    var nameLen = head[p++], name = new TextDecoder().decode(head.slice(p, p + nameLen)); p += nameLen;
+    var typeLen = head[p++], type = new TextDecoder().decode(head.slice(p, p + typeLen)); p += typeLen;
+    var size = u32be(head, p); p += 4;
+    var fileCrc = u16be(head, p);
+    log("SYS", "A0 head: name=" + name + " type=" + type + " size=" + size + " fileType=" + fileTypeByte + " headCRC=" + (crcOk ? "ok" : "BAD"));
+    if (!crcOk || size === 0) { await ackB(new Uint8Array([0xB0, 0, 0, 1])); pulling = false; setPullState("head rejected"); return; }
+    pullFile = { name: name, type: type, size: size, fileCrc: fileCrc, data: new Uint8Array(0),
+                 block: new Uint8Array(0), blockLen: 0, blockCrc: 0, received: 0 };
+    pulling = true; setPullState("receiving " + name + "…");
+    await ackB(new Uint8Array([0xB0, 0, 0, 0]));
+  } else if (b[0] === 0xA1 && b.length >= 5 && pullFile) { // block data
+    var blockNo = u16be(b, 1), pkgNo = u16be(b, 3), off = 5;
+    if (pkgNo === 0) { pullFile.blockLen = u16be(b, 5); pullFile.blockCrc = u16be(b, 7); off = 9; }
+    var chunk = b.slice(off);
+    var nb = new Uint8Array(pullFile.block.length + chunk.length);
+    nb.set(pullFile.block); nb.set(chunk, pullFile.block.length);
+    pullFile.block = nb; pullFile.received += chunk.length;
+    $("pullProgress").textContent = "Receiving " + pullFile.name + ": " + pullFile.received + " / " + pullFile.size + "B (" +
+      Math.min(100, Math.round(pullFile.received * 100 / pullFile.size)) + "%) block " + blockNo + " pkg " + pkgNo;
+    if (pullFile.block.length < pullFile.blockLen) return;
+    var block = pullFile.block.slice(0, pullFile.blockLen);
+    if (crc16(block) !== pullFile.blockCrc) {
+      log("SYS", "Block " + blockNo + " CRC BAD — NACK, glasses should resend.");
+      pullFile.received -= pullFile.block.length; pullFile.block = new Uint8Array(0);
+      await ackB(new Uint8Array([0xB1, blockNo >> 8, blockNo & 255, 1]));
+      return;
+    }
+    var nd = new Uint8Array(pullFile.data.length + block.length);
+    nd.set(pullFile.data); nd.set(block, pullFile.data.length);
+    pullFile.data = nd; pullFile.block = new Uint8Array(0);
+    if (pullFile.data.length >= pullFile.size) {
+      var ok = crc16(pullFile.data.slice(0, pullFile.size)) === pullFile.fileCrc;
+      pullFile.data = pullFile.data.slice(0, pullFile.size);
+      await ackB(new Uint8Array([0xB1, 0xFF, 0xFF, ok ? 3 : 2]));
+      finishPullFile(ok);
+    } else {
+      await ackB(new Uint8Array([0xB1, blockNo >> 8, blockNo & 255, 0]));
+    }
+  } else if (b[0] === 0xA2) {
+    log("SYS", "A2 stream-info frame (AI/audio stream, not photo file): " + hex(b));
+  }
+}
+
 function parseFrame(channel, b){
+  if (channel === "B" && (b[0] === 0xA0 || b[0] === 0xA1 || b[0] === 0xA2 || b[0] === 0xA4)) {
+    handleFileFrame(b).catch(function(e){ log("SYS", "File frame error: " + e.message); });
+    return;
+  }
   // Framing: AB [len u16BE] FF [cmd] 80 [payload]  |  EA [len u16BE] 00 [cmd] [sub] [payload]
   if (b.length >= 5 && b[0] === 0xAB && b[3] === 0xFF) {
     var cmd = b[4];
@@ -304,6 +439,7 @@ function parseFrame(channel, b){
       };
       if (v === 0) {
         boundOnce = true; bound = true;
+        setTimeout(syncFileCount, 700);
         setPlain("Bound ✓", "I'm in, Angel. Tap Talk — or hold the AI button on the glasses.");
         bubble("maria", "I'm in, Angel. Bound to your glasses. Tap Talk and speak to me.");
         speak("I'm in, Angel. Bound to your glasses. Tap Talk and speak to me.");
@@ -311,6 +447,12 @@ function parseFrame(channel, b){
       var m = msgs[v] || ["Bind verdict byte " + v + " (unknown). Export log to Maria.", "warn"];
       log("SYS", "0xE0 bind verdict=" + v);
       setVerdict(m[0], m[1]);
+    } else if (cmd === 0x91 && b.length >= 8) {
+      log("SYS", "0x91 battery: " + b[7] + "%" + (b[6] ? " (charging)" : ""));
+    } else if (cmd === 0x92 && b.length >= 8) {
+      log("SYS", "0x92 device info: fw " + b[6] + "." + String(b[7]).padStart(2, "0") + " raw=" + hex(b));
+    } else if (cmd === 0x9B) {
+      log("SYS", "0x9B device info2 raw=" + hex(b));
     } else {
       log("SYS", "AB cmd 0x" + cmd.toString(16).toUpperCase());
     }
@@ -318,6 +460,33 @@ function parseFrame(channel, b){
     var ecmd = b[4];
     var names = {0x15:"photo event", 0x17:"recording event", 0x32:"AI/translation request", 0x33:"WiFi event", 0x34:"settings/wake", 0x0B:"heartbeat", 0x3A:"BT status", 0x23:"record state"};
     log("SYS", "EA cmd 0x" + ecmd.toString(16).toUpperCase() + " " + (names[ecmd] || ""));
+    if (ecmd === 0x34 && b[5] === 5 && b.length >= 11) {
+      var prevCount = fileCount;
+      fileCount = u32be(b, 7);
+      // Photo press seen as EA00080034050000000003: 0x34/5 with count rising.
+      if (prevCount !== null && fileCount > prevCount) notePhotoPress("0x34/5 count " + prevCount + "->" + fileCount, b);
+      log("SYS", "0x34/5 file count update: type=" + b[6] + " count=" + fileCount);
+      setPullState(pulling ? "receiving…" : "idle");
+      if (fileCount > 0 && $("chkAutoPull").checked && boundOnce) {
+        setTimeout(function(){ pullFiles("auto after count=" + fileCount); }, 900);
+      }
+    }
+    if (ecmd === 0x34 && b[5] !== 5) {
+      // Other 0x34 family frames: possible photo-press variant — log raw for tuning.
+      // Guard: ignore wake frames in first 3s after connect (seen EA000400340701 on subscribe).
+      if (connectedAt && Date.now() - connectedAt > 3000) notePhotoPress("0x34/" + b[5] + " family frame", b);
+      else log("SYS", "0x34/" + b[5] + " within connect grace — not counted as press. raw=" + hex(b));
+    }
+    if (ecmd === 0x43 && b[5] === 1) {
+      log("SYS", "0x43/1 file-start state=" + (b[6] || 0) + " count=" + (b[7] || 0) + " — transfer should start on channel B.");
+      setPullState("glasses accepted pull, waiting for A0 head…");
+    }
+    if (ecmd === 0x15) {
+      log("SYS", "0x15 photo event sub=" + b[5] + " state=" + (b[6] || 0) + " — syncing count, auto-pull will follow.");
+      notePhotoPress("0x15 photo event", b);
+      setTimeout(syncFileCount, 600);
+    }
+    if (ecmd === 0x2D) log("SYS", "0x2D network-share switch=" + (b[6] || 0));
     if (ecmd === 0x32) {
       // Glasses AI button: Angel wants to talk — start listening, no dashboard fiddling.
       log("SYS", "AI button on glasses — starting Talk listening.");
@@ -483,7 +652,16 @@ $("btnLabB").addEventListener("click", function(){
   catch (e) { log("SYS", "Lab hex error: " + e.message); }
 });
 $("btnPhoto").addEventListener("click", function(){
-  log("INTENT", "photo requested — press photo button on glasses; no host trigger in protocol yet");
+  log("INTENT", "photo requested — triggering glasses camera + auto-pull");
+  $("btnTriggerPhoto").click();
+});
+$("btnPull").addEventListener("click", function(){ pullFiles("manual tap"); });
+$("btnSyncCount").addEventListener("click", syncFileCount);
+$("btnTriggerPhoto").addEventListener("click", async function(){
+  if (!rxA) return;
+  log("SYS", "Trigger photo: device-control 0x34/17 type0 action1 (EA00050034110001), then count sync.");
+  await writeChunked(rxA, parseHex("EA00050034110001"), "TX");
+  setTimeout(syncFileCount, 1500);
 });
 $("btnVideo").addEventListener("click", function(){
   log("INTENT", "video requested " + $("vidSecs").value + "s — double-click record on glasses; no host trigger in protocol yet");
@@ -502,6 +680,27 @@ $("btnExport").addEventListener("click", async function(){
     a.click();
   }
 });
+
+// ---------- v1.4 Triple-click photo button = call Maria ----------
+var pressTimes = [], lastPressAt = 0;
+function notePhotoPress(source, raw){
+  var now = Date.now();
+  log("SYS", "photo-press candidate (" + source + ") raw=" + hex(raw));
+  if (now - lastPressAt < 250) { log("SYS", "press debounced (<250ms)."); return; }
+  lastPressAt = now;
+  pressTimes = pressTimes.filter(function(t){ return now - t <= 1500; });
+  pressTimes.push(now);
+  log("SYS", "photo presses in 1.5s window: " + pressTimes.length + "/3");
+  if (pressTimes.length >= 3) {
+    pressTimes = [];
+    if (!$("chkTripleCall").checked) { log("SYS", "triple-click detected but toggle is OFF — not calling."); return; }
+    log("SYS", "📞 TRIPLE-CLICK — starting call with Maria.");
+    bubble("maria", "I'm here, Angel.");
+    speak("I'm here, Angel.");
+    setPlain("Listening…", "Triple-click call — speak now, Angel.");
+    if (!listening) setTimeout(startListening, 700);
+  }
+}
 
 // ---------- v1.2 Talk to Maria ----------
 var bound = false, listening = false, recognition = null, recorder = null, recChunks = [];
