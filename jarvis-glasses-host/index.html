@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v2.8 — VentAiLabs</title>
+<title>Jarvis Glasses Host v2.9 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -54,11 +54,11 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v2.8<small>Watch Live = glasses video stream (VStream). If you don't see v2.8, close this tab and reopen the ?v=28 link</small></div>
+<div id="versionBanner">✅ VERSION v2.9<small>Call Maria = Muse Realtime Voice through the bridge. If you don't see v2.9, close this tab and reopen the ?v=29 link</small></div>
 <div id="pressCounter">📞 CALL<small>AI button — speak now</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v2.8-live</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v2.9-call</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -70,6 +70,8 @@
     <button class="primary" id="btnConnect2" style="font-size:20px;padding:20px">⚡ Connect + Bind</button>
     <button class="primary more" id="btnBind2" disabled>Bind</button>
   </div>
+  <button id="btnCallMaria" style="background:#065f46;border-color:#34d399;color:#fff;font-size:24px;padding:24px">📞 Call Maria — live voice</button>
+  <div id="callState" class="note" style="text-align:center;font-size:15px;margin-bottom:12px">Call: off. AI button on the glasses (or this button) starts a live Muse Realtime Voice call through Maria's bridge — real conversation, interrupt anytime. Needs the MODEL_API_KEY set on the bridge.</div>
   <button id="btnTalk">🎙️ Talk to Maria</button>
   <button id="btnPullMain" class="primary" disabled>📷 Photo Pull</button>
   <button id="btnLiveMain" style="background:#065f46;border-color:#065f46;color:#fff;font-size:22px;padding:22px" disabled>🎥 Watch Live — Maria sees through the glasses</button>
@@ -216,7 +218,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v2.8-live";
+var HOST_VERSION = "v2.9-call";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
@@ -787,7 +789,9 @@ async function finishAiStream(){
   if (rxA) writeChunked(rxA, parseHex("EA0004003C0200"), "TX").catch(function(e){ log("SYS", "3C record-off failed: " + e.message); });
   if (sid) ackB(new Uint8Array([0xA3, sid[0], sid[1], sid[2], sid[3], 3]));
   setPlain("Heard you ✓", "Glasses mic streamed " + pk + " Opus packets to Maria's host. Reply path: bridge/TTS.");
-  if (bridgeConfigured()) {
+  if (typeof museCall !== "undefined" && museCall.on) {
+    log("SYS", "📞 Live Muse call running — glasses Opus turn not double-sent to bridge.");
+  } else if (bridgeConfigured()) {
     await sendToMariaBridge("ai_button", "Angel pressed the AI button and spoke through the JM91 glasses mic (" + pk + " Opus packets, " + by + " bytes received by host; transcription of glasses Opus not wired yet). Greet him and ask what he needs.", null);
   }
   // TTS brackets + re-arm mic for next turn (AppLLM turn control)
@@ -1288,6 +1292,9 @@ function noteAiButton(raw){
   if (chk && !chk.checked) { log("SYS", "AI button pressed but toggle is OFF — not calling."); return; }
   log("SYS", "📞 AI BUTTON — glasses-mic session (wake-result already replied; bridge fires at turn end).");
   showCallBanner(); startAudioKeepalive();
+  // v2.9: AI button starts the live Muse Realtime Voice call (phone
+  // mic -> bridge relay -> muse-realtime-voice-1.0, delegation to Maria).
+  if (typeof museCallStart === "function" && !museCall.on && bridgeConfigured()) museCallStart("ai-button");
 }
 async function startCall(source, bridgeKind){
   showCallBanner();
@@ -2271,6 +2278,104 @@ async function rtStart(){
   $("btnRealtime").textContent = "🔴 LIVE — tap to hang up";
 }
 $("btnRealtime").addEventListener("click", function(){ rt.on ? rtStop() : rtStart(); });
+
+// ---------- v2.9 Muse Realtime Voice call (bridge relay) ----------
+// AI button / Call Maria button -> wss bridge /v1/voice/realtime ->
+// Maria's Go relay holds MODEL_API_KEY, opens muse-realtime-voice-1.0
+// with CLIENT delegation to real Maria. Mic PCM16 24kHz up as
+// input_audio_buffer.append; response.output_audio.delta PCM plays
+// through the glasses (BT audio output). Key never in this page.
+var museCall = { ws: null, stream: null, ctx: null, node: null, on: false,
+  playAt: 0, sources: [], startedAt: 0 };
+function museCallSetState(text){
+  var el = $("callState"); if (el) el.textContent = "Call: " + text;
+  log("SYS", "📞 Muse call: " + text);
+}
+function museCallUrl(){
+  var c = bridgeConfig();
+  if (!c.url) return "";
+  return c.url.replace(/^http:/, "ws:").replace(/^https:/, "wss:") +
+    "/v1/voice/realtime?bt=" + encodeURIComponent(c.token || "");
+}
+function museResample(float32, inRate, outRate){
+  if (inRate === outRate) return float32;
+  var ratio = inRate / outRate, outLen = Math.floor(float32.length / ratio), out = new Float32Array(outLen);
+  for (var i = 0; i < outLen; i++) out[i] = float32[Math.floor(i * ratio)];
+  return out;
+}
+function musePlayPCM16(b64){
+  var bin = atob(b64), n = Math.floor(bin.length / 2);
+  var buf = museCall.ctx.createBuffer(1, n, 24000), ch = buf.getChannelData(0);
+  for (var i = 0; i < n; i++){
+    var v = bin.charCodeAt(i * 2) | (bin.charCodeAt(i * 2 + 1) << 8);
+    if (v >= 0x8000) v -= 0x10000;
+    ch[i] = v / 0x8000;
+  }
+  var src = museCall.ctx.createBufferSource();
+  src.buffer = buf; src.connect(museCall.ctx.destination);
+  var at = Math.max(museCall.ctx.currentTime + 0.02, museCall.playAt);
+  src.start(at); museCall.playAt = at + buf.duration;
+  museCall.sources.push(src);
+  src.onended = function(){ museCall.sources = museCall.sources.filter(function(s){ return s !== src; }); };
+}
+function museStopPlayback(){
+  museCall.sources.forEach(function(s){ try { s.stop(); } catch (e) {} });
+  museCall.sources = []; museCall.playAt = 0;
+}
+function museCallStop(why){
+  museCall.on = false; museStopPlayback();
+  if (museCall.node) { try { museCall.node.disconnect(); } catch (e) {} museCall.node = null; }
+  if (museCall.stream) { museCall.stream.getTracks().forEach(function(t){ t.stop(); }); museCall.stream = null; }
+  if (museCall.ws) { try { museCall.ws.close(); } catch (e) {} museCall.ws = null; }
+  $("btnCallMaria").textContent = "📞 Call Maria — live voice";
+  museCallSetState("off" + (why ? " (" + why + ")" : ""));
+  setPlain("Bound ✓", "Call ended. AI button or Call Maria to talk again.");
+}
+async function museCallStart(source){
+  if (museCall.on) { museCallStop("hangup"); return; }
+  var url = museCallUrl();
+  if (!url) { museCallSetState("⚠️ bridge not set — open Maria's zero-touch link first"); return; }
+  if (typeof WebSocket === "undefined") { museCallSetState("⚠️ WebSocket missing in this browser"); return; }
+  museCallSetState("connecting via bridge (" + source + ")…");
+  var ws = new WebSocket(url);
+  museCall.ws = ws; museCall.on = true; museCall.startedAt = Date.now();
+  $("btnCallMaria").textContent = "🔴 LIVE with Maria — tap to hang up";
+  ws.onmessage = function(ev){
+    var msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    var m = msg.message || {}, typ = msg.type || m.type;
+    if (typ === "session.created") { museCallSetState("live ✓ — just talk, Angel. Interrupt anytime."); setPlain("📞 Live with Maria", "Talk normally. Rear AI button or hang-up button ends it."); }
+    else if (typ === "response.output_audio.delta" && m.delta) musePlayPCM16(m.delta);
+    else if (typ === "input_audio_buffer.speech_started") { museStopPlayback(); museCallSetState("hearing you…"); }
+    else if (typ === "conversation.item.input_audio_transcription.completed" && m.transcript) bubble("angel", m.transcript);
+    else if (typ === "response.output_audio_transcript.done" && m.transcript) bubble("maria", m.transcript);
+    else if (typ === "relay.delegating") museCallSetState("Maria is on it (delegated to real Maria)…");
+    else if (typ === "relay.error") { museCallSetState("⚠️ " + (m.message || "relay error")); bubble("maria", "⚠️ " + (m.message || "relay error")); }
+    else if (typ === "error") museCallSetState("⚠️ " + ((m.error && m.error.message) || "voice error"));
+  };
+  ws.onclose = function(){ if (museCall.on) museCallStop("connection closed"); };
+  ws.onerror = function(){ museCallSetState("⚠️ WebSocket error — bridge reachable?"); };
+  try {
+    museCall.stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true}});
+  } catch (e) { museCallSetState("⚠️ mic blocked: " + e.message); museCallStop("mic"); return; }
+  museCall.ctx = museCall.ctx || new (window.AudioContext || window.webkitAudioContext)();
+  await museCall.ctx.resume();
+  var src = museCall.ctx.createMediaStreamSource(museCall.stream);
+  museCall.node = museCall.ctx.createScriptProcessor(4096, 1, 1);
+  museCall.node.onaudioprocess = function(ev){
+    if (!museCall.on || !museCall.ws || museCall.ws.readyState !== 1) return;
+    var input = ev.inputBuffer.getChannelData(0);
+    var pcm = rtFloatToPCM16(museResample(input, museCall.ctx.sampleRate, 24000));
+    var bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+    museCall.ws.send(JSON.stringify({
+      event_id: "evt_" + Date.now() + "_" + Math.floor(Math.random() * 1e9),
+      type: "input_audio_buffer.append",
+      message: { type: "input_audio_buffer.append", audio: bytesToBase64(bytes) }
+    }));
+  };
+  src.connect(museCall.node);
+  museCall.node.connect(museCall.ctx.destination);
+}
+$("btnCallMaria").addEventListener("click", function(){ museCall.on ? museCallStop("hangup") : museCallStart("button"); });
 
 if (!navigator.bluetooth) $("noble").style.display = "block";
 voiceDiagState.synth = ("speechSynthesis" in window) ? "present" : "MISSING"; if ("speechSynthesis" in window) pickVoice(); updateVoiceDiag(); refreshMicCaps();
