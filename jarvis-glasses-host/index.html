@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v3.2 — VentAiLabs</title>
+<title>Jarvis Glasses Host v3.3 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -54,11 +54,11 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v3.2<small>AI button on glasses = live call, glasses mic, Maria's voice. If you don't see v3.2, close this tab and reopen the ?v=32 link</small></div>
+<div id="versionBanner">✅ VERSION v3.3<small>AI button on glasses = live call, glasses mic, Maria's voice. If you don't see v3.3, close this tab and reopen the ?v=33 link</small></div>
 <div id="pressCounter">📞 CALL<small>AI button — speak now</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v3.2-notts</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v3.3-micwait</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -224,8 +224,10 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v3.2-notts";
+var HOST_VERSION = "v3.3-micwait";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
+function callLive(){ return typeof museCall !== 'undefined' && museCall.on; }
+var pendingAppInit=false, pendingBindRetry=false;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
 function $(id){ return document.getElementById(id); }
@@ -362,7 +364,7 @@ function startKeepalive(){
   if (!$("chkKeepalive").checked) return;
   var secs = parseInt($("keepSecs").value, 10) || 5;
   keepTimer = setInterval(function(){
-    if (!rxA || !device || !device.gatt.connected || pulling) return;
+    if (!rxA || !device || !device.gatt.connected || pulling || callLive()) return; // v3.3: no keepalive noise during live call
     var cmd = $("keepCmd").value === "heartbeat" ? "EA0003000B02" : "AB0004FF928001";
     writeChunked(rxA, parseHex(cmd), "TX").catch(function(e){
       log("SYS", "Keepalive failed (link may be dropping): " + e.message);
@@ -598,6 +600,7 @@ async function handleFileFrame(b){
     aiStream.type = a2Type;
     aiStream.packetSize = a2Pkt;
     aiStream.packets = 0; aiStream.bytes = 0; aiStream.chunks = [];
+    if (callLive()) { log("SYS", "🎙 glasses mic stream OPEN — speak now, Angel."); setPlain("🎙 Mic open — speak now", "Glasses mic is streaming into the call."); if (typeof museCallSetState==="function") museCallSetState("live ✓ mic OPEN — speak now, Angel."); }
     log("SYS", "🎙 A2 stream head type=" + aiStream.type + " packetSize=" + aiStream.packetSize + " sid=" + hex(aiStream.id) + " — ACK A3/01");
     await ackB(new Uint8Array([0xA3, aiStream.id[0], aiStream.id[1], aiStream.id[2], aiStream.id[3], 1]));
     armAiStreamEos();
@@ -795,7 +798,7 @@ function startFrameSession(){
 }
 function armAiStreamEos(){
   if (aiStream.eosTimer) clearTimeout(aiStream.eosTimer);
-  aiStream.eosTimer = setTimeout(finishAiStream, 2500); // silence gap = end of turn (host VAD stand-in)
+  aiStream.eosTimer = setTimeout(finishAiStream, callLive() ? 1200 : 2500); // v3.3 faster re-arm in call // silence gap = end of turn (host VAD stand-in)
 }
 async function finishAiStream(){
   if (!aiStream.active && aiStream.packets === 0) return;
@@ -1123,6 +1126,7 @@ function timeSyncFrame(){
 }
 var postBindInitRunning = false;
 async function postBindInit(){
+  if (callLive()) { pendingAppInit=true; log("SYS","APPINIT deferred — live call owns the link."); return; }
   if (!rxA || postBindInitRunning) { log("SYS", "APPINIT skipped (no link or already running)."); return; }
   postBindInitRunning = true;
   var frames = [
@@ -1153,6 +1157,7 @@ async function postBindInit(){
         log("SYS", "APPINIT aborted at " + (i + 1) + "/" + frames.length + " — link down."); return;
       }
       var bytes = typeof frames[i][1] === "string" ? parseHex(frames[i][1]) : frames[i][1];
+      if (callLive()) { pendingAppInit=true; log("SYS","APPINIT paused at "+(i+1)+"/"+frames.length+" — live call."); return; }
       log("SYS", "APPINIT " + (i + 1) + "/" + frames.length + " " + frames[i][0]);
       await writeChunked(rxA, bytes, "TX");
       await sleep(120);
@@ -1165,6 +1170,7 @@ async function postBindInit(){
 
 var bindInProgress = false, bindVerdictTimer = null, bindAttempt = 0;
 async function bind(){
+  if (callLive()) { pendingBindRetry=true; log("SYS","Bind deferred — live call owns the link."); return; }
   if (!rxA) { log("SYS", "Bind tapped but not connected."); setPlain("Not connected", "Connect the glasses first, then Bind."); return; }
   if (bindInProgress) { log("SYS", "Bind already in progress — ignoring extra tap."); return; }
   bindInProgress = true;
@@ -1185,6 +1191,7 @@ async function bind(){
     if (bindVerdictTimer) clearTimeout(bindVerdictTimer);
     bindVerdictTimer = setTimeout(function(){
       bindInProgress = false;
+      if (callLive()) { pendingBindRetry=true; log('SYS','Bind verdict check deferred — live call.'); return; }
       if (bound) return;
       if (bindAttempt < 3 && rxA && device && device.gatt.connected) {
         log("SYS", "No bind verdict in 15s — retrying bind (attempt " + (bindAttempt + 1) + " of 3)…");
@@ -2483,6 +2490,8 @@ function museCallStop(why){
   if (museCall.stream) { museCall.stream.getTracks().forEach(function(t){ t.stop(); }); museCall.stream = null; }
   if (museCall.ws) { var w = museCall.ws; museCall.ws = null; try { w.onclose = null; w.onerror = null; w.close(); } catch (e) {} }
   museCallSetState("off" + (why ? " (" + why + ")" : "") + ". Rear AI button starts again.");
+  if (pendingAppInit) { pendingAppInit=false; setTimeout(postBindInit, 600); }
+  if (pendingBindRetry && !bound) { pendingBindRetry=false; setTimeout(bind, 1200); }
   setPlain("Bound ✓", "Call ended. Rear AI button to talk again.");
 }
 async function museDelegate(delegationId){
@@ -2540,7 +2549,7 @@ async function museCallStart(source){
     if (typ === "session.created") {
       clearTimeout(sessionTimer); museCall.sessionReady = true;
       var v = (m.session && m.session.audio && m.session.audio.output && m.session.audio.output.voice) || MUSE_VOICE;
-      museCallSetState("live ✓ voice=" + v + " mic=" + museCall.micSource + " — just talk, Angel. Interrupt anytime. Rear AI button hangs up.");
+      museCallSetState("live ✓ voice=" + v + " mic=" + museCall.micSource + (museCall.micSource==="glasses" && !museCall.opusFrames ? " — waiting for glasses mic stream, speak when mic opens…" : " — just talk, Angel. Interrupt anytime. Rear AI button hangs up."));
       setPlain("📞 Live with Maria", "Talk normally. Rear AI button ends it.");
       museFlushPcmQueue();
     }
