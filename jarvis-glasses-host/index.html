@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v1.5 — VentAiLabs</title>
+<title>Jarvis Glasses Host v1.6 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -46,13 +46,17 @@
   #versionBanner small{display:block;font-size:13px;font-weight:600;opacity:.9;margin-top:4px}
   #updateBar{display:none;background:#7c2d12;border:2px solid var(--warn);color:#fde68a;border-radius:14px;padding:14px;margin-bottom:14px;font-size:16px;font-weight:700;text-align:center}
   #updateBar button{background:var(--warn);border-color:var(--warn);color:#111;margin:10px 0 0}
+  #pressCounter{display:none;text-align:center;font-size:64px;font-weight:900;line-height:1.1;padding:18px;border-radius:18px;background:#065f46;color:#fff;margin-bottom:14px}
+  #pressCounter small{display:block;font-size:17px;font-weight:700}
+  #pressCounter.call{background:#dc2626}
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v1.5<small>If you don't see v1.5, you're on a cached old page — close this tab and reopen the ?v=15 link</small></div>
+<div id="versionBanner">✅ VERSION v1.6<small>Triple-click fix: 5-second window. If you don't see v1.6, close this tab and reopen the ?v=16 link</small></div>
+<div id="pressCounter">0<small>photo presses</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v1.5-cachefix</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v1.6-triplecall</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -64,10 +68,10 @@
   <button id="btnMicTest" style="background:#1e3a5f;border-color:#1e3a5f;color:#fff;font-size:18px;padding:18px">🎤 TEST MIC — tap, say “Maria can you hear me”</button>
   <div id="voiceTestOut" class="note" style="text-align:center;font-size:15px;margin-bottom:12px">Voice test results will show here.</div>
   <div class="note" style="text-align:center;margin-bottom:12px">🔊 Audio out: your glasses must be the phone's Bluetooth audio output (check Control Center / AirPlay icon → JM91). If Maria speaks from the phone speaker instead, switch output to JM91 there — web pages can't force it on iOS.</div>
-  <div class="note" style="text-align:center">📞 <b>Triple-click the photo button</b> on the glasses to call Maria — no phone tapping.</div>
+  <div class="note" style="text-align:center;font-size:17px">📞 <b>Triple-click the photo button</b> (3 presses within 5 seconds — take your time, each photo takes a moment) to call Maria. Watch the big counter: 1… 2… 3 CALL.</div>
   <label><input type="checkbox" id="chkTripleCall" checked> Triple-click photo button starts a call</label>
   <div class="row">
-    <button class="primary" id="btnConnect2">Connect Glasses</button>
+    <button class="primary" id="btnConnect2" style="font-size:20px;padding:20px">⚡ Connect + Auto-Bind Glasses</button>
     <button class="primary" id="btnBind2" disabled>Bind</button>
   </div>
   <div id="chat"></div>
@@ -184,7 +188,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v1.5-cachefix";
+var HOST_VERSION = "v1.6-triplecall";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
@@ -476,8 +480,10 @@ function parseFrame(channel, b){
     if (ecmd === 0x34 && b[5] === 5 && b.length >= 11) {
       var prevCount = fileCount;
       fileCount = u32be(b, 7);
-      // Photo press seen as EA00080034050000000003: 0x34/5 with count rising.
-      if (prevCount !== null && fileCount > prevCount) notePhotoPress("0x34/5 count " + prevCount + "->" + fileCount, b);
+      // v1.6: count ANY 0x34 as press candidate (except connect-grace wake).
+      // Photo press evidence: EA0008003405000000000N, count increments per shot.
+      if (connectedAt && Date.now() - connectedAt > 3000) notePhotoPress("0x34/5 count " + prevCount + "->" + fileCount, b);
+      else log("SYS", "0x34/5 within connect grace — not counted as press. raw=" + hex(b));
       log("SYS", "0x34/5 file count update: type=" + b[6] + " count=" + fileCount);
       setPullState(pulling ? "receiving…" : "idle");
       if (fileCount > 0 && $("chkAutoPull").checked && boundOnce) {
@@ -694,25 +700,59 @@ $("btnExport").addEventListener("click", async function(){
   }
 });
 
-// ---------- v1.4 Triple-click photo button = call Maria ----------
-var pressTimes = [], lastPressAt = 0;
+// ---------- v1.6 Triple-click photo button = call Maria (5s window) ----------
+// v1.4 failed: 1.5s window too tight — each photo capture takes time, presses land seconds apart.
+var pressTimes = [], lastPressAt = 0, pressDecayTimer = null;
+var sharedAudioCtx = null;
+function beep(freq, ms){
+  try {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!sharedAudioCtx) sharedAudioCtx = new AC();
+    if (sharedAudioCtx.resume) sharedAudioCtx.resume();
+    var osc = sharedAudioCtx.createOscillator(), gain = sharedAudioCtx.createGain();
+    osc.frequency.value = freq || 880; osc.type = "sine";
+    gain.gain.setValueAtTime(0.25, sharedAudioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, sharedAudioCtx.currentTime + (ms || 180) / 1000);
+    osc.connect(gain); gain.connect(sharedAudioCtx.destination);
+    osc.start(); osc.stop(sharedAudioCtx.currentTime + (ms || 180) / 1000);
+  } catch (e) { log("SYS", "beep failed: " + e.message); }
+}
+function showPressCounter(n, isCall){
+  var el = $("pressCounter");
+  el.style.display = "block";
+  el.className = isCall ? "call" : "";
+  el.innerHTML = (isCall ? "📞 CALL" : n) + "<small>" +
+    (isCall ? "calling Maria — speak now" : "photo press " + n + " of 3 — press again within 5 seconds") + "</small>";
+  if (pressDecayTimer) clearTimeout(pressDecayTimer);
+  pressDecayTimer = setTimeout(function(){ el.style.display = "none"; }, isCall ? 6000 : 5200);
+}
 function notePhotoPress(source, raw){
   var now = Date.now();
   log("SYS", "photo-press candidate (" + source + ") raw=" + hex(raw));
   if (now - lastPressAt < 250) { log("SYS", "press debounced (<250ms)."); return; }
   lastPressAt = now;
-  pressTimes = pressTimes.filter(function(t){ return now - t <= 1500; });
+  pressTimes = pressTimes.filter(function(t){ return now - t <= 5000; });
   pressTimes.push(now);
-  log("SYS", "photo presses in 1.5s window: " + pressTimes.length + "/3");
-  if (pressTimes.length >= 3) {
-    pressTimes = [];
-    if (!$("chkTripleCall").checked) { log("SYS", "triple-click detected but toggle is OFF — not calling."); return; }
-    log("SYS", "📞 TRIPLE-CLICK — starting call with Maria.");
-    bubble("maria", "I'm here, Angel.");
-    speak("I'm here, Angel.");
-    setPlain("Listening…", "Triple-click call — speak now, Angel.");
-    if (!listening) setTimeout(startListening, 700);
+  var n = pressTimes.length;
+  log("SYS", "photo presses in 5s window: " + n + "/3");
+  if (n < 3) {
+    showPressCounter(n, false);
+    beep(660 + n * 220, 160);
+    if (navigator.vibrate) navigator.vibrate(60);
+    setPlain("Press " + n + " of 3…", "Photo button again within 5 seconds to call Maria.");
+    return;
   }
+  pressTimes = [];
+  if (!$("chkTripleCall").checked) { log("SYS", "triple-click detected but toggle is OFF — not calling."); showPressCounter(3, false); return; }
+  log("SYS", "📞 TRIPLE-CLICK (5s window) — starting call with Maria.");
+  showPressCounter(3, true);
+  beep(880, 200); setTimeout(function(){ beep(1174, 200); }, 220); setTimeout(function(){ beep(1568, 320); }, 440);
+  if (navigator.vibrate) navigator.vibrate([120, 60, 120, 60, 240]);
+  bubble("maria", "I'm here, Angel.");
+  speak("I'm here, Angel. Speak now.");
+  setPlain("Listening…", "Triple-click call — speak now, Angel.");
+  if (!listening) setTimeout(startListening, 900);
 }
 
 // ---------- v1.2 Talk to Maria ----------
@@ -843,7 +883,11 @@ $("btnSend").addEventListener("click", function(){
   askMaria(t);
 });
 $("talkText").addEventListener("keydown", function(ev){ if (ev.key === "Enter") $("btnSend").click(); });
-$("btnConnect2").addEventListener("click", connect);
+$("btnConnect2").addEventListener("click", async function(){
+  unlockAudio();
+  await connect();
+  if (rxA && device && device.gatt.connected) { log("SYS", "Auto-bind after Connect tap…"); await bind(); }
+});
 $("btnBind2").addEventListener("click", bind);
 $("btnDash").addEventListener("click", function(){
   var minimal = document.body.classList.toggle("minimal");
