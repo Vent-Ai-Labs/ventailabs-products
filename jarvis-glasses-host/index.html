@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v2.1 — VentAiLabs</title>
+<title>Jarvis Glasses Host v2.2 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -52,11 +52,11 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v2.1<small>Mic / talk-to-Maria fix. If you don't see v2.1, close this tab and reopen the ?v=21 link</small></div>
+<div id="versionBanner">✅ VERSION v2.2<small>Maria Bridge wiring: Talk / AI button / photo → real Maria. If you don't see v2.2, close this tab and reopen the ?v=22 link</small></div>
 <div id="pressCounter">0<small>photo presses</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v2.1-realtime</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v2.2-bridge</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -95,7 +95,15 @@
   <label>Brain endpoint (Go backend, POST /v1/ask)
     <input id="brainUrl" placeholder="https://your-brain/v1/ask" autocomplete="off" autocapitalize="none">
   </label>
-  <div class="note">How talking works in v2.0: if Bluefy gives live speech recognition, Talk uses it. If not (likely in Bluefy), Talk records you and sends the audio to the brain endpoint's /v1/transcribe for speech-to-text + answer. No brain URL set = recording + echo proof on-page, honest local reply, not full Maria brain yet. TTS through JM91 is confirmed working.</div>
+  <div class="note">How talking works in v2.2: if the Maria Bridge below is set, Talk (your words as text), the AI button, and pulled photos go to <b>real Maria</b> and her reply is spoken in the glasses (~10–60s, walkie-talkie style). If Bluefy gives live speech recognition, Talk uses it; if not (likely in Bluefy), Talk records you and sends audio to the brain endpoint's /v1/transcribe, then forwards the transcript to Maria. No bridge + no brain URL = recording + echo proof on-page, honest local reply. TTS through JM91 is confirmed working.</div>
+  <label>Maria Bridge URL (real Maria — paste what Maria gives you)
+    <input id="bridgeUrl" placeholder="https://your-bridge (no path needed)" autocomplete="off" autocapitalize="none">
+  </label>
+  <label>Maria Bridge token
+    <input id="bridgeToken" type="password" placeholder="bridge token" autocomplete="off" autocapitalize="none">
+  </label>
+  <div id="bridgeState" class="note" style="font-size:15px;margin-bottom:12px">🌉 Maria Bridge: checking…</div>
+  <button id="btnBridgeTest" style="background:#1e3a5f;border-color:#1e3a5f;color:#fff;font-size:18px;padding:18px">🌉 TEST BRIDGE — can this phone reach Maria?</button>
   <button id="btnExport2">📤 Export Log to Maria (one tap)</button>
   <button id="btnDash">Show dashboard (hex log, lab, stability) ▾</button>
 </div>
@@ -203,7 +211,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v2.1-realtime";
+var HOST_VERSION = "v2.2-bridge";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
@@ -480,6 +488,20 @@ function finishPullFile(ok){
   $("pullProgress").textContent = (ok ? "✅ Pulled " : "⚠️ Pulled with CRC warning: ") + f.name + " · " + f.data.length + "B · " + f.type;
   setPullState(ok ? "done ✓" : "done (CRC warn)");
   log("SYS", "FILE " + (ok ? "OK" : "CRC-WARN") + " " + f.name + " " + f.data.length + "B type=" + f.type);
+  // v2.2: photo-pull completion -> Maria Bridge (clean JPEG only; the
+  // bridge field is photo_jpeg_base64). Reply spoken by the wrapper.
+  if (ok && isImg && f.data[0] === 0xFF && f.data[1] === 0xD8) {
+    if (bridgeConfigured()) {
+      $("pullProgress").textContent += " · Sending photo to Maria…";
+      sendToMariaBridge("photo", "What's in front of me? (photo pulled from Angel's JM91 glasses: " + (f.name || "glasses photo") + ")", bytesToBase64(f.data), {
+        onSent: function(){ $("pullProgress").textContent = "📨 Sent photo to Maria… waiting for her reply."; }
+      });
+    } else {
+      $("pullProgress").textContent += " · Maria Bridge not set, so Maria hasn't seen this photo yet (bridge link to phone pending).";
+    }
+  } else if (bridgeConfigured()) {
+    $("pullProgress").textContent += " · Not sent to Maria (not a clean JPEG).";
+  }
   if (fileCount !== null && fileCount > 1 && $("chkAutoPull").checked) {
     fileCount--; setPullState("more files — pulling next…");
     setTimeout(function(){ pullFiles("next file"); }, 1200);
@@ -917,13 +939,25 @@ function noteAiButton(raw){
   var chk = $("chkAiCall");
   if (chk && !chk.checked) { log("SYS", "AI button pressed but toggle is OFF — not calling."); return; }
   log("SYS", "📞 AI BUTTON — starting call with Maria (1 press).");
-  startCall("AI assistant button");
+  startCall("AI assistant button", "ai_button");
 }
-function startCall(source){
+async function startCall(source, bridgeKind){
   showPressCounter(3, true);
   beep(880, 200); setTimeout(function(){ beep(1174, 200); }, 220); setTimeout(function(){ beep(1568, 320); }, 440);
   if (navigator.vibrate) navigator.vibrate([120, 60, 120, 60, 240]);
   startAudioKeepalive();
+  if (bridgeKind && bridgeConfigured()) {
+    // v2.2: AI button -> real Maria via bridge. Her reply is spoken by
+    // sendToMariaBridge; then listen for Angel's answer. On bridge
+    // failure the honest error is spoken and we still listen, so he
+    // can talk/type instead of hitting a dead end.
+    bubble("maria", "I'm here, Angel. Sending to Maria…");
+    speak("I'm here, Angel. One moment.");
+    setPlain("Sent to Maria…", "AI button pressed — telling Maria, then I'll listen.");
+    await sendToMariaBridge(bridgeKind, "Angel pressed the AI button on his JM91 glasses. Greet him briefly and ask what he needs.", null);
+    if (!listening) setTimeout(startListening, 900);
+    return;
+  }
   bubble("maria", "I'm here, Angel.");
   speak("I'm here, Angel. Speak now.");
   setPlain("Listening…", "Call started (" + source + ") — speak now, Angel.");
@@ -1070,6 +1104,8 @@ function setTalkState(state, sub){
     listening: ["🔴 Listening… tap to stop", "listening"],
     recording: ["🔴 Recording… tap to stop", "listening"],
     heard:     ["✅ Heard you…", "thinking"],
+    sent:      ["📨 Sent to Maria…", "thinking"],
+    replied:   ["🔊 Maria replied", "thinking"],
     thinking:  ["💭 Thinking…", "thinking"],
     replying:  ["🔊 Replying…", "thinking"],
     echo:      ["🔁 Echo test…", "thinking"]
@@ -1077,7 +1113,7 @@ function setTalkState(state, sub){
   var m = map[state] || map.idle;
   if (btn) { btn.textContent = m[0]; btn.className = m[1]; }
   var main = {idle: (bound ? "Bound ✓" : "Connected"), listening: "Listening…", recording: "Recording…",
-              heard: "Heard you ✓", thinking: "Thinking…", replying: "Replying…", echo: "Echo test"}[state] || state;
+              heard: "Heard you ✓", sent: "Sent to Maria…", replied: "Maria replied", thinking: "Thinking…", replying: "Replying…", echo: "Echo test"}[state] || state;
   setPlain(main, sub || "");
   log("SYS", "Talk state: " + state + (sub ? " — " + sub : ""));
 }
@@ -1186,11 +1222,18 @@ async function transcribeAndAsk(blob){
     micDiagState.last = "brain transcribe ✓" + (transcript ? " heard: " + transcript : ""); updateMicDiag();
     log("SYS", "Brain transcribe reply: transcript=" + JSON.stringify(transcript) + " reply=" + JSON.stringify(reply));
     if (transcript) bubble("you", transcript);
+    if (transcript && bridgeConfigured()) {
+      // v2.2: brain only transcribed; real Maria answers via bridge.
+      var bout = await sendToMariaBridge("voice_transcript", transcript, null);
+      if (bout.ok) return true;
+      if (!reply) return true; // honest bridge error already spoken
+      log("SYS", "Bridge failed after transcribe — falling back to brain reply.");
+    }
     if (reply) {
       setTalkState("replying", "Answering in your glasses…");
       bubble("maria", reply); speak(reply);
       setTalkState("idle", "Tap Talk and speak. I answer out loud.");
-    } else if (transcript) {
+    } else if (transcript && !bridgeConfigured()) {
       await askMaria(transcript, true);
     } else {
       var msg = "Brain heard audio but returned no transcript. Try again closer to the mic.";
@@ -1264,10 +1307,217 @@ async function micDiagnostic(){
   }
 }
 
-async function askMaria(text, alreadyBubbled){
+// ---------- v2.2 Maria Bridge (real Maria, walkie-talkie) ----------
+// API exact vs maria-bridge Go code (internal/bridge + cmd/bridge):
+//   POST {base}/v1/event  {kind, text?, photo_jpeg_base64?}
+//     kind: voice_transcript | photo | ai_button | text
+//     -> 200 {id, status:"queued_for_maria"}
+//   GET  {base}/v1/reply/{id}
+//     -> 202 {status:"waiting_for_maria"} | 200 {status:"done", reply}
+//   GET  {base}/healthz -> {ok, pending}
+//   Authorization: Bearer <token> when token set.
+// Honest limit: bridge runs on Maria's computer and is NOT exposed to
+// the phone yet (localhost/Tailscale/VPS pending) — unset/unreachable
+// states say so plainly instead of pretending Maria heard anything.
+var BRIDGE_TIMEOUT_MS = 120000;
+function bridgeBaseUrl(url){
+  var u = String(url || "").trim().replace(/\/+$/, "");
+  u = u.replace(/\/v1\/(event|healthz)$/, "").replace(/\/v1\/reply\/[^/]+$/, "");
+  return u.replace(/\/+$/, "");
+}
+function bridgeEventPayload(kind, text, photoB64){
+  var kinds = { talk: "voice_transcript", voice_transcript: "voice_transcript",
+                ai_button: "ai_button", photo: "photo", text: "text" };
+  var k = kinds[kind];
+  if (!k) throw new Error("unknown bridge kind " + kind);
+  var p = { kind: k };
+  if (text) p.text = String(text);
+  if (photoB64) p.photo_jpeg_base64 = photoB64;
+  if (k !== "ai_button" && !p.text && !p.photo_jpeg_base64)
+    throw new Error("bridge event needs text or photo");
+  return p;
+}
+function bytesToBase64(bytes){
+  var abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  var out = "";
+  for (var i = 0; i < bytes.length; i += 3) {
+    var a = bytes[i], b = i + 1 < bytes.length ? bytes[i + 1] : 0, c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    out += abc[a >> 2] + abc[((a & 3) << 4) | (b >> 4)] +
+      (i + 1 < bytes.length ? abc[((b & 15) << 2) | (c >> 6)] : "=") +
+      (i + 2 < bytes.length ? abc[c & 63] : "=");
+  }
+  return out;
+}
+function bridgeHeaders(token, json){
+  var h = {};
+  if (json) h["Content-Type"] = "application/json";
+  if (token) h.Authorization = "Bearer " + token;
+  return h;
+}
+async function bridgePostEvent(base, token, payload, fetchFn){
+  var f = fetchFn || fetch, res;
+  try {
+    res = await f(base + "/v1/event", { method: "POST", headers: bridgeHeaders(token, true), body: JSON.stringify(payload) });
+  } catch (e) { throw new Error("bridge unreachable (" + e.message + ")"); }
+  if (res.status === 401) throw new Error("bridge rejected the token (401) — check the bridge token");
+  if (!res.ok) throw new Error("bridge HTTP " + res.status + " on /v1/event");
+  var data = await res.json();
+  if (!data || !data.id) throw new Error("bridge accepted but returned no event id");
+  return data.id;
+}
+function bridgeSleep(ms, sleepFn){
+  if (sleepFn) return sleepFn(ms);
+  return new Promise(function(r){ setTimeout(r, ms); });
+}
+async function bridgePollReply(base, token, id, opts){
+  opts = opts || {};
+  var f = opts.fetchFn || fetch;
+  var timeoutMs = opts.timeoutMs || 120000;
+  var nowFn = opts.nowFn || function(){ return Date.now(); };
+  var delays = opts.delays || [1500, 2500, 4000, 5000];
+  var start = nowFn(), attempt = 0, lastErr = "";
+  for (;;) {
+    var res = null;
+    try {
+      res = await f(base + "/v1/reply/" + encodeURIComponent(id), { method: "GET", headers: bridgeHeaders(token, false) });
+    } catch (e) { lastErr = "bridge unreachable (" + e.message + ")"; }
+    if (res) {
+      if (res.status === 401) throw new Error("bridge rejected the token (401) — check the bridge token");
+      if (res.status === 202) { /* waiting_for_maria — keep polling */ }
+      else if (res.ok) {
+        var data = await res.json();
+        if (data && data.status === "done") return data.reply || "";
+        if (data && data.reply) return data.reply;
+      } else lastErr = "bridge HTTP " + res.status + " on /v1/reply";
+    }
+    if (nowFn() - start >= timeoutMs)
+      throw new Error("Maria didn't reply within " + Math.round(timeoutMs / 1000) + "s (timeout)" +
+        (lastErr ? "; last error: " + lastErr : "") + " — event " + id + " may still be queued");
+    var delay = delays[Math.min(attempt, delays.length - 1)];
+    attempt++;
+    if (opts.onWaiting) opts.onWaiting(attempt, nowFn() - start);
+    await bridgeSleep(delay, opts.sleepFn);
+  }
+}
+async function bridgeSendAndWait(base, token, payload, opts){
+  opts = opts || {};
+  var id = await bridgePostEvent(base, token, payload, opts.fetchFn);
+  if (opts.onQueued) opts.onQueued(id);
+  var reply = await bridgePollReply(base, token, id, opts);
+  return { id: id, reply: reply };
+}
+function bridgeConfig(){
+  return {
+    url: bridgeBaseUrl(($("bridgeUrl") && $("bridgeUrl").value) || ""),
+    token: (($("bridgeToken") && $("bridgeToken").value) || "").trim()
+  };
+}
+function bridgeConfigured(){ return !!bridgeConfig().url; }
+function updateBridgeState(){
+  var el = $("bridgeState"); if (!el) return;
+  var c = bridgeConfig();
+  el.textContent = !c.url
+    ? "🌉 Maria Bridge: NOT SET — the bridge isn't exposed to your phone yet (it runs on Maria's computer; Tailscale/VPS link pending). Until Maria gives you a bridge URL + token to paste here, Talk / AI button / photo can't reach real Maria — they use the on-page/brain paths instead."
+    : "🌉 Maria Bridge: URL set" + (c.token ? ", token set" : ", NO token set (the bridge will reject you if it requires one)") +
+      ". Talk, AI button, and pulled photos go to real Maria; replies take ~10–60s (walkie-talkie, not instant). If it says unreachable, the bridge link to your phone isn't up yet.";
+}
+var bridgeChain = Promise.resolve(), bridgeWaiting = 0;
+function sendToMariaBridge(kind, text, photoB64, opts){
+  opts = opts || {};
+  var c = bridgeConfig();
+  if (!c.url) { updateBridgeState(); return Promise.resolve({ ok: false, error: "bridge not set" }); }
+  var payload;
+  try { payload = bridgeEventPayload(kind, text, photoB64); }
+  catch (e) { return Promise.resolve({ ok: false, error: e.message }); }
+  bridgeWaiting++;
+  if (bridgeWaiting > 1) setPlain("Waiting for Maria…", "One message at a time — yours is queued behind the last one.");
+  async function run(){
+    setTalkState("sent", "Sent to Maria… waiting for her reply (usually 10–60 seconds).");
+    if (opts.onSent) opts.onSent();
+    log("SYS", "Maria Bridge POST /v1/event kind=" + payload.kind +
+      (payload.photo_jpeg_base64 ? " photo~" + Math.round(payload.photo_jpeg_base64.length * 3 / 4 / 1024) + "KB" : "") +
+      (payload.text ? " text=" + JSON.stringify(payload.text.slice(0, 120)) : ""));
+    try {
+      var out = await bridgeSendAndWait(c.url, c.token, payload, {
+        timeoutMs: BRIDGE_TIMEOUT_MS,
+        onQueued: function(id){
+          log("SYS", "Maria Bridge queued id=" + id + " — polling /v1/reply/" + id);
+          setPlain("Sent to Maria…", "Maria has it (event " + id + "). Waiting for her reply — usually 10–60 seconds.");
+        },
+        onWaiting: function(n, elapsed){
+          setPlain("Sent to Maria…", "Waiting for Maria… " + Math.round(elapsed / 1000) + "s (poll " + n + "). Keep Bluefy open.");
+        }
+      });
+      bridgeWaiting--;
+      var reply = out.reply || "Maria replied with no words, Angel.";
+      bubble("maria", reply);
+      setTalkState("replied", "Maria replied.");
+      log("SYS", "Maria Bridge reply id=" + out.id + ": " + JSON.stringify(reply.slice(0, 200)));
+      speak(reply);
+      setTimeout(function(){ if (talkState === "replied") setTalkState("idle", "Maria replied. Tap Talk to answer."); }, 6000);
+      return { ok: true, reply: reply, id: out.id };
+    } catch (e) {
+      bridgeWaiting--;
+      var unreachable = /unreachable/.test(e.message);
+      var msg = unreachable
+        ? "I couldn't reach Maria Bridge, Angel — " + e.message + ". The bridge probably isn't exposed to your phone yet (Tailscale/VPS pending), or the URL is wrong. Your message didn't reach Maria."
+        : /didn't reply/.test(e.message)
+          ? "Sent to Maria, but she didn't reply in time, Angel — " + e.message + ". It may still land; try Talk again."
+          : "Maria Bridge error, Angel: " + e.message + ".";
+      bubble("maria", msg);
+      log("SYS", "Maria Bridge failed: " + e.message);
+      setPlain(unreachable ? "Bridge unreachable" : "Maria Bridge error", msg);
+      speak(msg);
+      setTimeout(function(){ if (talkState === "sent") setTalkState("idle", msg); }, 6000);
+      return { ok: false, error: e.message };
+    }
+  }
+  // Serialize exchanges: replies spoken in order, never overlapping.
+  var result = bridgeChain.then(run, run);
+  bridgeChain = result.then(function(){}, function(){});
+  return result;
+}
+async function testBridge(){
+  var c = bridgeConfig();
+  updateBridgeState();
+  if (!c.url) {
+    setPlain("Bridge not set", "Paste the bridge URL + token Maria gives you first — the bridge isn't exposed to your phone yet.");
+    speak("Maria Bridge isn't set yet, Angel.");
+    return false;
+  }
+  setPlain("Testing bridge…", "Pinging Maria Bridge /healthz…");
+  try {
+    var res = await fetch(c.url + "/healthz", { method: "GET", headers: bridgeHeaders(c.token, false) });
+    if (res.status === 401) throw new Error("bridge rejected the token (401) — check the bridge token");
+    if (!res.ok) throw new Error("bridge HTTP " + res.status);
+    var data = await res.json();
+    var msg = "Bridge reachable ✓" + (data && typeof data.pending === "number" ? " (" + data.pending + " waiting for Maria)" : "") +
+      ". Talk, AI button, and photos will reach real Maria.";
+    $("bridgeState").textContent = "🌉 " + msg;
+    setPlain("Bridge reachable ✓", msg);
+    speak("Bridge reachable, Angel. I'm on the other end.");
+    log("SYS", "Maria Bridge healthz OK pending=" + (data && data.pending));
+    return true;
+  } catch (e) {
+    var msg2 = "Bridge unreachable — " + e.message + ". The bridge link to your phone isn't up yet (Tailscale/VPS pending), or the URL/token is wrong.";
+    $("bridgeState").textContent = "🌉 " + msg2;
+    setPlain("Bridge unreachable", msg2);
+    speak("I can't reach the bridge yet, Angel.");
+    log("SYS", "Maria Bridge healthz failed: " + e.message);
+    return false;
+  }
+}
+
+async function askMaria(text, alreadyBubbled, kind){
   if (!text) return;
   if (!alreadyBubbled) bubble("you", text);
   setTalkState("heard", "Heard: " + text);
+  if (bridgeConfigured()) {
+    // v2.2: real Maria first. Honest bridge errors are bubbled/spoken
+    // by sendToMariaBridge — never dress a local reply up as Maria.
+    await sendToMariaBridge(kind || "voice_transcript", text, null);
+    return;
+  }
   setTalkState("thinking", "Thinking…");
   var url = $("brainUrl").value.trim();
   var reply = null;
@@ -1356,7 +1606,9 @@ async function startRecordingFallback(){
     setTalkState("heard", "Recorded " + Math.round(blob.size/1024) + " KB, mic peak " + peak + "/128.");
     if (await transcribeAndAsk(blob)) return;
     var msg = peak > 8
-      ? "I recorded you, Angel (" + Math.round(blob.size/1024) + " KB, mic peak " + peak + "). No brain endpoint is set yet, so I can't transcribe on-page — playing your voice back as proof, then set the brain URL below for real answers."
+      ? (bridgeConfigured()
+        ? "I recorded you, Angel (" + Math.round(blob.size/1024) + " KB, mic peak " + peak + "). Maria Bridge is set, but the bridge needs your words as text and Bluefy gives no speech recognition here, so I can't transcribe on-page — playing your voice back as proof. Type below to reach Maria now, or set a brain transcribe endpoint so Talk can forward your words."
+        : "I recorded you, Angel (" + Math.round(blob.size/1024) + " KB, mic peak " + peak + "). No brain endpoint is set yet, so I can't transcribe on-page — playing your voice back as proof, then set the brain URL below for real answers.")
       : "Recording was near-silent (mic peak " + peak + "/128). Check Settings → Bluefy → Microphone and which mic iOS picked in the diagnostic, then retry.";
     bubble("maria", msg);
     setTalkState("replying", "Playing your recording back…");
@@ -1381,7 +1633,7 @@ $("btnTalk").addEventListener("click", function(){
 $("btnSend").addEventListener("click", function(){
   var t = $("talkText").value.trim();
   $("talkText").value = "";
-  askMaria(t);
+  askMaria(t, false, "text");
 });
 $("talkText").addEventListener("keydown", function(ev){ if (ev.key === "Enter") $("btnSend").click(); });
 $("btnConnect2").addEventListener("click", async function(){
@@ -1398,6 +1650,14 @@ try {
   var savedBrain = localStorage.getItem("jarvisBrainUrl");
   if (savedBrain) $("brainUrl").value = savedBrain;
   $("brainUrl").addEventListener("change", function(){ localStorage.setItem("jarvisBrainUrl", $("brainUrl").value.trim()); });
+  var savedBridge = localStorage.getItem("jarvisBridgeUrl");
+  if (savedBridge) $("bridgeUrl").value = savedBridge;
+  var savedBridgeToken = localStorage.getItem("jarvisBridgeToken");
+  if (savedBridgeToken) $("bridgeToken").value = savedBridgeToken;
+  $("bridgeUrl").addEventListener("change", function(){ localStorage.setItem("jarvisBridgeUrl", $("bridgeUrl").value.trim()); updateBridgeState(); });
+  $("bridgeToken").addEventListener("change", function(){ localStorage.setItem("jarvisBridgeToken", $("bridgeToken").value.trim()); updateBridgeState(); });
+  $("btnBridgeTest").addEventListener("click", function(){ testBridge(); });
+  updateBridgeState();
 } catch (e) {}
 async function autoConnect(){
   // If Angel previously permitted JM91 (picker background-connection toggle), reconnect+bind with zero taps.
