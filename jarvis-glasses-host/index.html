@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v2.0 — VentAiLabs</title>
+<title>Jarvis Glasses Host v2.1 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -52,11 +52,11 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v2.0<small>Mic / talk-to-Maria fix. If you don't see v2.0, close this tab and reopen the ?v=20 link</small></div>
+<div id="versionBanner">✅ VERSION v2.1<small>Mic / talk-to-Maria fix. If you don't see v2.1, close this tab and reopen the ?v=21 link</small></div>
 <div id="pressCounter">0<small>photo presses</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v2.0-stt</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v2.1-realtime</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -65,6 +65,8 @@
   <div class="note" id="batteryState" style="text-align:center;font-size:16px">🔋 Glasses battery: unknown yet</div>
   <div id="talkSub">Glasses on, Holin closed. Tap Connect once — after that I auto-connect and auto-bind.</div>
   <button id="btnTalk">🎙️ Talk to Maria</button>
+  <button id="btnRealtime" style="background:#7c2d12;border-color:#f59e0b;color:#fff;font-size:22px;padding:22px">📞 REALTIME CALL — phone-style, interrupt me anytime</button>
+  <div id="rtState" class="note" style="text-align:center;font-size:16px;margin-bottom:12px">Realtime: off. Needs brain URL below (wss://…/v1/voice derived automatically).</div>
   <button id="btnTestVoice" style="background:#065f46;border-color:#065f46;color:#fff;font-size:20px;padding:20px">🔊 TEST VOICE — tap, you should hear Maria</button>
   <button id="btnTestTone" style="background:#7c2d12;border-color:#7c2d12;color:#fff;font-size:18px;padding:18px">🔔 TEST TONE (loud beep) — proves speaker path</button>
   <button id="btnTestAudioEl" style="background:#4a044e;border-color:#4a044e;color:#fff;font-size:18px;padding:18px">🎵 TEST AUDIO FILE — proves media playback</button>
@@ -201,7 +203,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v2.0-stt";
+var HOST_VERSION = "v2.1-realtime";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
@@ -1531,6 +1533,123 @@ async function checkForUpdate(){
 }
 checkForUpdate();
 setInterval(checkForUpdate, 60000);
+
+// ---------- v2.1 realtime voice call (our own brain, /v1/voice) ----------
+// Phone-style: mic PCM16 16kHz streams over WebSocket continuously,
+// brain VAD endpoints, reply sentences stream back and speak as they
+// arrive, barge-in stops Maria the moment Angel starts talking.
+// Pure helpers first (unit-tested in tests/realtime.test.js).
+function rtDownsampleTo16k(float32, inRate){
+  if (inRate === 16000) return float32;
+  var ratio = inRate / 16000, outLen = Math.floor(float32.length / ratio), out = new Float32Array(outLen);
+  for (var i = 0; i < outLen; i++) out[i] = float32[Math.floor(i * ratio)];
+  return out;
+}
+function rtFloatToPCM16(float32){
+  var out = new Int16Array(float32.length);
+  for (var i = 0; i < float32.length; i++){
+    var s = Math.max(-1, Math.min(1, float32[i]));
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+  }
+  return out;
+}
+function rtRMS(float32){
+  if (!float32.length) return 0;
+  var sum = 0; for (var i = 0; i < float32.length; i++) sum += float32[i] * float32[i];
+  return Math.sqrt(sum / float32.length);
+}
+function rtVoiceUrl(brainUrl){
+  if (!brainUrl) return "";
+  var u = brainUrl.trim().replace(/\/v1\/(ask|tts|transcribe)\/?$/, "/v1/voice");
+  if (!/\/v1\/voice/.test(u)) u = u.replace(/\/?$/, "/v1/voice");
+  return u.replace(/^http:/, "ws:").replace(/^https:/, "wss:");
+}
+var rt = { ws: null, stream: null, ctx: null, node: null, on: false, speaking: false, audioQueue: [], playingAudio: null };
+function rtSetState(text){ var el = $("rtState"); if (el) el.textContent = "Realtime: " + text; log("SYS", "Realtime: " + text); }
+function rtBargeIn(why){
+  // Stop Maria instantly: cancel queued TTS + playing brain audio.
+  try { if ("speechSynthesis" in window) speechSynthesis.cancel(); } catch (e) {}
+  if (rt.playingAudio) { try { rt.playingAudio.pause(); } catch (e) {} rt.playingAudio = null; }
+  rt.audioQueue = [];
+  if (rt.speaking) { rt.speaking = false; rtSetState("barged in (" + why + ") — listening"); }
+  if (rt.ws && rt.ws.readyState === 1) rt.ws.send(JSON.stringify({type: "barge_in"}));
+}
+function rtSpeakSentence(text){
+  bubble("maria", text);
+  rt.speaking = true;
+  if (!("speechSynthesis" in window)) return; // brain audio frames may follow
+  var u = new SpeechSynthesisUtterance(text);
+  u.lang = "en-US"; u.rate = 1.02; u.volume = 1.0;
+  var v = pickVoice(); if (v) u.voice = v;
+  u.onend = function(){ if (!speechSynthesis.pending) rt.speaking = false; };
+  speechSynthesis.speak(u); // queue, never cancel: sentences stream in
+}
+function rtPlayAudioBlob(blob){
+  rt.audioQueue.push(blob);
+  if (rt.playingAudio) return;
+  var next = function(){
+    var b = rt.audioQueue.shift();
+    if (!b) { rt.playingAudio = null; rt.speaking = false; return; }
+    var a = new Audio(URL.createObjectURL(b));
+    rt.playingAudio = a; rt.speaking = true;
+    a.onended = next; a.onerror = next;
+    a.play().catch(next);
+  };
+  next();
+}
+function rtStop(){
+  rt.on = false;
+  rtBargeIn("hangup");
+  if (rt.node) { try { rt.node.disconnect(); } catch (e) {} rt.node = null; }
+  if (rt.stream) { rt.stream.getTracks().forEach(function(t){ t.stop(); }); rt.stream = null; }
+  if (rt.ws) { try { rt.ws.close(); } catch (e) {} rt.ws = null; }
+  $("btnRealtime").textContent = "📞 REALTIME CALL — phone-style, interrupt me anytime";
+  rtSetState("off");
+}
+async function rtStart(){
+  var url = rtVoiceUrl(($("brainUrl") && $("brainUrl").value) || "");
+  if (!url) { rtSetState("set the brain URL first (https://your-brain/v1/ask)"); return; }
+  rtSetState("connecting to " + url + " …");
+  var ws = new WebSocket(url);
+  ws.binaryType = "blob";
+  rt.ws = ws;
+  ws.onmessage = function(ev){
+    if (typeof ev.data !== "string") { rtPlayAudioBlob(ev.data); return; }
+    var msg; try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    if (msg.type === "ready") rtSetState("live ✓ stt=" + msg.stt + " llm=" + msg.llm + " tts=" + msg.tts + " — just talk");
+    else if (msg.type === "speech_start") rtSetState("hearing you…");
+    else if (msg.type === "transcript") { bubble("angel", msg.text); rtSetState("thinking…"); }
+    else if (msg.type === "sentence") rtSpeakSentence(msg.text);
+    else if (msg.type === "reply_done") rtSetState("listening — talk anytime, interrupt anytime");
+    else if (msg.type === "error") { rtSetState("⚠️ " + msg.error); bubble("maria", "⚠️ " + msg.error); }
+  };
+  ws.onclose = function(){ if (rt.on) { rtSetState("connection closed"); rtStop(); } };
+  ws.onerror = function(){ rtSetState("⚠️ WebSocket error — brain reachable? wss needs TLS"); };
+  try {
+    rt.stream = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true}});
+  } catch (e) { rtSetState("⚠️ mic blocked: " + e.message); return; }
+  rt.ctx = rt.ctx || new (window.AudioContext || window.webkitAudioContext)();
+  await rt.ctx.resume();
+  var src = rt.ctx.createMediaStreamSource(rt.stream);
+  // ScriptProcessor: works in WKWebView/Bluefy where AudioWorklet may not.
+  rt.node = rt.ctx.createScriptProcessor(4096, 1, 1);
+  var loudFrames = 0;
+  rt.node.onaudioprocess = function(ev){
+    if (!rt.on || !rt.ws || rt.ws.readyState !== 1) return;
+    var input = ev.inputBuffer.getChannelData(0);
+    // Local barge-in: Angel's voice over Maria's playback stops her
+    // before the server VAD even fires. ~90ms of loud audio.
+    if (rt.speaking && rtRMS(input) > 0.08) { if (++loudFrames >= 2) { loudFrames = 0; rtBargeIn("your voice"); } }
+    else loudFrames = 0;
+    var pcm = rtFloatToPCM16(rtDownsampleTo16k(input, rt.ctx.sampleRate));
+    rt.ws.send(pcm.buffer);
+  };
+  src.connect(rt.node);
+  rt.node.connect(rt.ctx.destination); // required for processing on iOS
+  rt.on = true;
+  $("btnRealtime").textContent = "🔴 LIVE — tap to hang up";
+}
+$("btnRealtime").addEventListener("click", function(){ rt.on ? rtStop() : rtStart(); });
 
 if (!navigator.bluetooth) $("noble").style.display = "block";
 voiceDiagState.synth = ("speechSynthesis" in window) ? "present" : "MISSING"; if ("speechSynthesis" in window) pickVoice(); updateVoiceDiag(); refreshMicCaps();
