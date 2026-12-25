@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v3.1 — VentAiLabs</title>
+<title>Jarvis Glasses Host v3.2 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -54,11 +54,11 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v3.1<small>AI button on glasses = live call, glasses mic, Maria's voice. If you don't see v3.1, close this tab and reopen the ?v=31 link</small></div>
+<div id="versionBanner">✅ VERSION v3.2<small>AI button on glasses = live call, glasses mic, Maria's voice. If you don't see v3.2, close this tab and reopen the ?v=32 link</small></div>
 <div id="pressCounter">📞 CALL<small>AI button — speak now</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v3.1-glassesmic</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v3.2-notts</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -224,7 +224,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v3.1-glassesmic";
+var HOST_VERSION = "v3.2-notts";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
@@ -815,10 +815,18 @@ async function finishAiStream(){
   aiStream.active = false; aiStream.packets = 0; aiStream.bytes = 0;
   if (rxA) writeChunked(rxA, parseHex("EA0004003C0200"), "TX").catch(function(e){ log("SYS", "3C record-off failed: " + e.message); });
   if (sid) ackB(new Uint8Array([0xA3, sid[0], sid[1], sid[2], sid[3], 3]));
+  if (voiceKeySaved()) {
+    // v3.2: key saved = Muse voice only. No bridge/TTS fallback masking
+    // a call that never connected. Honest state, re-arm, done.
+    log("SYS", "📞 AI turn ended but Muse call NOT live (" + pk + " Opus packets) — no TTS/bridge fallback. Press rear AI button with Bluefy foreground; export log if ws failed.");
+    setPlain("Call not live", "Keep Bluefy foreground, press rear AI button again, Angel.");
+    if (rxA) { writeChunked(rxA, parseHex("EA0004003C0201"), "TX").catch(function(){}); }
+    if (sid) ackB(new Uint8Array([0xA3, sid[0], sid[1], sid[2], sid[3], 4]));
+    aiStream.active = true;
+    return;
+  }
   setPlain("Heard you ✓", "Glasses mic streamed " + pk + " Opus packets to Maria's host. Reply path: bridge/TTS.");
-  if (typeof museCall !== "undefined" && museCall.on) {
-    log("SYS", "📞 Live Muse call running — glasses Opus turn not double-sent to bridge.");
-  } else if (bridgeConfigured()) {
+  if (bridgeConfigured()) {
     await sendToMariaBridge("ai_button", "Angel pressed the AI button and spoke through the JM91 glasses mic (" + pk + " Opus packets, " + by + " bytes received by host; transcription of glasses Opus not wired yet). Greet him and ask what he needs.", null);
   }
   // TTS brackets + re-arm mic for next turn (AppLLM turn control)
@@ -1211,7 +1219,8 @@ $("chkWake").addEventListener("change", function(){
 });
 document.addEventListener("visibilitychange", function(){
   if (document.hidden) {
-    log("SYS", "Page backgrounded — keepalive 5s + silent-audio + wake lock holding. iOS may still suspend; we heal on return.");
+    log("SYS", "⚠️ Page backgrounded — KEEP BLUEFY IN FOREGROUND for AI button/call (iOS suspends BLE+mic). Keepalive holding; we heal on return.");
+    setPlain("⚠️ Keep Bluefy open", "Foreground only, Angel — press rear AI button while this page is on screen.");
     startAudioKeepalive();
     setPlain(bound ? "Bound ✓ (background)" : "Connected (background)", "Holding the link. Press the AI button to call me.");
   } else {
@@ -1401,7 +1410,17 @@ function pickVoice(){
   } catch (e) { return null; }
 }
 var speakSeq = 0, lastSpokenText = "", lastSpokenAt = 0;
-function speak(text){
+function voiceKeySaved(){ try { return !!localStorage.getItem("jarvis.modelApiKey"); } catch (e) { return false; } }
+function speak(text, force){
+  // v3.2 (Angel: "still TTS"): with a voice key saved, speechSynthesis
+  // is OFF in every path — bind greeting, AI brackets, bridge replies.
+  // It masked call failure. Only explicit TEST VOICE (force) may speak.
+  if (!force && voiceKeySaved()) {
+    try { if ("speechSynthesis" in window) speechSynthesis.cancel(); } catch (e) {}
+    log("SYS", "🔇 TTS suppressed (voice key saved — Muse voice only): " + String(text).slice(0, 80));
+    bubble("maria", text);
+    return;
+  }
   var nowMs = Date.now();
   if (text === lastSpokenText && nowMs - lastSpokenAt < 4000) {
     log("SYS", "TTS duplicate skipped (same text <4s) — not cancelling current speech.");
@@ -2133,7 +2152,7 @@ $("btnTestVoice").addEventListener("click", function(){
   }
   voiceDiagState.synth = "present"; pickVoice(); updateVoiceDiag();
   voiceOut("🔊 Speaking now… you should hear: “I'm here, Angel. Voice test. Can you hear me in the glasses?” Watch the diagnostic: Last TTS event should become onstart ✓.");
-  speak("I'm here, Angel. Voice test. Can you hear me in the glasses?");
+  speak("I'm here, Angel. Voice test. Can you hear me in the glasses?", true);
   trySetSink(); // enumeration AFTER speak, never before
 });
 $("btnTestTone").addEventListener("click", function(){
@@ -2558,6 +2577,7 @@ if (modelKeyGet()) museCallSetState("key saved on this phone ✓. Press rear AI 
 if (!navigator.bluetooth) $("noble").style.display = "block";
 voiceDiagState.synth = ("speechSynthesis" in window) ? "present" : "MISSING"; if ("speechSynthesis" in window) pickVoice(); updateVoiceDiag(); refreshMicCaps();
 log("SYS", "Jarvis Host " + HOST_VERSION + " ready. Close Holin, wake glasses, tap Connect.");
+log("SYS", voiceKeySaved() ? "🔇 Voice key saved: TTS OFF, Muse voice only. KEEP BLUEFY FOREGROUND, Connect+Bind (silent, no greeting), press rear AI button." : "Voice key not saved: TTS path active until key saved.");
 autoConnect();
 </script>
 </body>
