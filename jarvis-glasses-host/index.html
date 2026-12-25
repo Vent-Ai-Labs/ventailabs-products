@@ -33,7 +33,7 @@
 </head>
 <body>
 <h1>Jarvis Glasses Host</h1>
-<div class="sub">VentAiLabs · JM91 dual-UART · open in <b>Bluefy</b> (Safari blocks Web Bluetooth)</div>
+<div class="sub">VentAiLabs · JM91 dual-UART · <b>v1.1-stability</b> · open in <b>Bluefy</b> (Safari blocks Web Bluetooth)</div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -54,6 +54,29 @@
     <button id="btnFind" disabled>Find Device</button>
   </div>
   <label><input type="checkbox" id="chkHeartbeat" checked> Auto-reply heartbeat (EA0003000B02)</label>
+</div>
+
+<div class="card">
+  <h2>Stability — Stay Connected</h2>
+  <div class="note" id="uptime" style="margin-bottom:12px">Uptime: — · Last seen: — · Reconnects: 0</div>
+  <label><input type="checkbox" id="chkKeepalive" checked> Keepalive ping</label>
+  <div class="row">
+    <select id="keepSecs" style="flex:1">
+      <option value="5">every 5 sec</option>
+      <option value="10">every 10 sec</option>
+      <option value="15" selected>every 15 sec</option>
+      <option value="30">every 30 sec</option>
+      <option value="60">every 60 sec</option>
+    </select>
+    <select id="keepCmd" style="flex:1">
+      <option value="info" selected>Device Info ping</option>
+      <option value="heartbeat">Heartbeat ping</option>
+    </select>
+  </div>
+  <label><input type="checkbox" id="chkReconnect" checked> Auto-reconnect on drop (backoff, re-subscribe)</label>
+  <label><input type="checkbox" id="chkRebind" checked> Auto-rebind after reconnect</label>
+  <label><input type="checkbox" id="chkWake" checked> Keep screen awake (Wake Lock) while connected</label>
+  <div class="note">⚠️ Honest limit: iOS/Bluefy may suspend Bluetooth when this page is backgrounded or the phone locks — no web page can fully prevent that. Keepalive + auto-reconnect + Wake Lock is the mitigation: drops heal themselves in seconds. True background stability comes with the native app (phase two). Tip: keep Bluefy in front during Watch Live, and allow background connections in the device picker.</div>
 </div>
 
 <div class="card">
@@ -101,6 +124,9 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
+var HOST_VERSION = "v1.1-stability";
+var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
+var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
 function $(id){ return document.getElementById(id); }
 function hex(bytes){
@@ -174,8 +200,51 @@ async function writeChunked(char, bytes, tag){
   }
 }
 
+function fmtDur(ms){
+  var s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return (h ? h + "h " : "") + m + "m " + (s % 60) + "s";
+}
+function tickUptime(){
+  var now = Date.now();
+  $("uptime").textContent =
+    "Uptime: " + (connectedAt ? fmtDur(now - connectedAt) : "—") +
+    " · Last seen: " + (lastSeenAt ? fmtDur(now - lastSeenAt) + " ago" : "—") +
+    " · Reconnects: " + reconnectCount +
+    (wakeLock ? " · Wake Lock on" : "");
+}
+setInterval(tickUptime, 1000);
+
+async function requestWake(){
+  if (!$("chkWake").checked || !("wakeLock" in navigator)) return;
+  try {
+    wakeLock = await navigator.wakeLock.request("screen");
+    wakeLock.addEventListener("release", function(){ wakeLock = null; tickUptime(); });
+    log("SYS", "Wake Lock acquired — screen stays awake while connected.");
+  } catch (e) { log("SYS", "Wake Lock unavailable: " + e.message); }
+  tickUptime();
+}
+function releaseWake(){
+  if (wakeLock) { wakeLock.release().catch(function(){}); wakeLock = null; }
+}
+
+function startKeepalive(){
+  stopKeepalive();
+  if (!$("chkKeepalive").checked) return;
+  var secs = parseInt($("keepSecs").value, 10) || 15;
+  keepTimer = setInterval(function(){
+    if (!rxA || !device || !device.gatt.connected) return;
+    var cmd = $("keepCmd").value === "heartbeat" ? "EA0003000B02" : "AB0004FF928001";
+    writeChunked(rxA, parseHex(cmd), "TX").catch(function(e){
+      log("SYS", "Keepalive failed (link may be dropping): " + e.message);
+    });
+  }, secs * 1000);
+  log("SYS", "Keepalive on: " + $("keepCmd").value + " every " + secs + "s.");
+}
+function stopKeepalive(){ if (keepTimer) { clearInterval(keepTimer); keepTimer = null; } }
+
 function onNotify(channel){
   return function(event){
+    lastSeenAt = Date.now();
     var bytes = new Uint8Array(event.target.value.buffer);
     log("RX", channel + " " + hex(bytes) + "  |" + ascii(bytes) + "|");
     parseFrame(channel, bytes);
@@ -199,6 +268,7 @@ function parseFrame(channel, b){
         3: ["⚠️ Glasses say UNBOUND — device-side enforcement. Next dig: which identifier they already trust.", "warn"],
         4: ["⚠️ Account mismatch — glasses are bound to another identity.", "warn"]
       };
+      if (v === 0) boundOnce = true;
       var m = msgs[v] || ["Bind verdict byte " + v + " (unknown). Export log to Maria.", "warn"];
       log("SYS", "0xE0 bind verdict=" + v);
       setVerdict(m[0], m[1]);
@@ -223,13 +293,60 @@ async function connect(){
       filters: [{ namePrefix: "JM91" }],
       optionalServices: [SVC_A, SVC_B]
     });
-    device.addEventListener("gattserverdisconnected", function(){
-      log("SYS", "Disconnected.");
-      rxA = null; rxB = null;
-      setConnected(false, "Disconnected");
-      $("chanState").textContent = "Channel A (control 6E400001): — · Channel B (media 6E400011): —";
-    });
-    log("SYS", "Connecting GATT to " + (device.name || "JM91") + "…");
+    device.addEventListener("gattserverdisconnected", onDisconnected);
+    manualDisconnect = false;
+    await connectGatt(false);
+  } catch (e) {
+    log("SYS", "Connect failed: " + e.message);
+    setVerdict("Connect failed: " + e.message + " — is Holin closed? Glasses awake and nearby?", "bad");
+  }
+}
+
+function onDisconnected(){
+  var wasUp = connectedAt ? fmtDur(Date.now() - connectedAt) : "unknown";
+  var reason = manualDisconnect ? "manual disconnect (you tapped Disconnect)"
+    : document.hidden ? "page backgrounded / phone locked (iOS may suspend BLE)"
+    : "link lost (range, glasses sleep/off, or another app took it)";
+  log("SYS", "Disconnected after " + wasUp + ". Reason: " + reason + ".");
+  rxA = null; rxB = null; connectedAt = null;
+  stopKeepalive(); releaseWake();
+  setConnected(false, "Disconnected");
+  $("chanState").textContent = "Channel A (control 6E400001): — · Channel B (media 6E400011): —";
+  tickUptime();
+  if (!manualDisconnect && $("chkReconnect").checked) autoReconnect();
+}
+
+async function autoReconnect(){
+  if (reconnecting || !device) return;
+  reconnecting = true;
+  var delays = [1000, 2000, 4000, 8000, 15000, 15000, 30000];
+  for (var i = 0; i < delays.length && !manualDisconnect; i++) {
+    setConnected(false, "Reconnecting… attempt " + (i + 1));
+    log("SYS", "Auto-reconnect attempt " + (i + 1) + " in " + (delays[i] / 1000) + "s…");
+    await sleep(delays[i]);
+    if (manualDisconnect) break;
+    try {
+      await connectGatt(true);
+      reconnectCount++;
+      log("SYS", "Reconnected ✓ (total reconnects: " + reconnectCount + ").");
+      if ($("chkRebind").checked && boundOnce) {
+        log("SYS", "Auto-rebind after reconnect…");
+        await bind();
+      }
+      reconnecting = false;
+      tickUptime();
+      return;
+    } catch (e) {
+      log("SYS", "Reconnect attempt " + (i + 1) + " failed: " + e.message);
+    }
+  }
+  reconnecting = false;
+  setConnected(false, "Disconnected — tap Connect");
+  setVerdict("Auto-reconnect gave up. Wake the glasses, close Holin, tap Connect.", "bad");
+}
+
+async function connectGatt(isReconnect){
+    log("SYS", (isReconnect ? "Reconnecting" : "Connecting") + " GATT to " + (device.name || "JM91") + "…");
     var server = await device.gatt.connect();
     var svcA = await server.getPrimaryService(SVC_A);
     rxA = await svcA.getCharacteristic(RX_A);
@@ -250,12 +367,12 @@ async function connect(){
       log("SYS", "Channel B unavailable: " + e.message);
     }
     $("chanState").textContent = "Channel A (control 6E400001): subscribed ✓ · Channel B (media 6E400011): " + bState;
+    connectedAt = Date.now(); lastSeenAt = Date.now();
     setConnected(true, "Connected to " + (device.name || "JM91"));
     log("SYS", "Connected. Silence is expected until Bind — host speaks first.");
-  } catch (e) {
-    log("SYS", "Connect failed: " + e.message);
-    setVerdict("Connect failed: " + e.message + " — is Holin closed? Glasses awake and nearby?", "bad");
-  }
+    startKeepalive();
+    requestWake();
+    tickUptime();
 }
 
 async function bind(){
@@ -285,7 +402,30 @@ async function bind(){
 }
 
 $("btnConnect").addEventListener("click", connect);
-$("btnDisconnect").addEventListener("click", function(){ if (device && device.gatt.connected) device.gatt.disconnect(); });
+$("btnDisconnect").addEventListener("click", function(){
+  manualDisconnect = true;
+  stopKeepalive(); releaseWake();
+  if (device && device.gatt.connected) device.gatt.disconnect();
+  else { setConnected(false, "Disconnected"); log("SYS", "Manual disconnect."); }
+});
+["chkKeepalive", "keepSecs", "keepCmd"].forEach(function(id){
+  $(id).addEventListener("change", function(){ if (rxA) startKeepalive(); });
+});
+$("chkWake").addEventListener("change", function(){
+  if ($("chkWake").checked && rxA) requestWake(); else releaseWake();
+});
+document.addEventListener("visibilitychange", function(){
+  if (document.hidden) {
+    log("SYS", "Page backgrounded — iOS/Bluefy may suspend BLE. Keepalive/reconnect will heal drops.");
+  } else {
+    log("SYS", "Page foregrounded.");
+    if (rxA && device && device.gatt.connected) requestWake();
+    else if (device && !manualDisconnect && $("chkReconnect").checked && !reconnecting) {
+      log("SYS", "Link down on return — auto-reconnecting…");
+      autoReconnect();
+    }
+  }
+});
 $("btnBind").addEventListener("click", bind);
 $("btnInfo").addEventListener("click", function(){ writeChunked(rxA, parseHex("AB0004FF928001"), "TX"); });
 $("btnFind").addEventListener("click", function(){ writeChunked(rxA, parseHex("AB0003FF7180"), "TX"); });
@@ -320,7 +460,7 @@ $("btnExport").addEventListener("click", async function(){
 });
 
 if (!navigator.bluetooth) $("noble").style.display = "block";
-log("SYS", "Jarvis Host ready. Close Holin, wake glasses, tap Connect.");
+log("SYS", "Jarvis Host " + HOST_VERSION + " ready. Close Holin, wake glasses, tap Connect.");
 </script>
 </body>
 </html>
