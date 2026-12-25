@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v2.2 — VentAiLabs</title>
+<title>Jarvis Glasses Host v2.3 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -52,11 +52,11 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v2.2<small>Maria Bridge wiring: Talk / AI button / photo → real Maria. If you don't see v2.2, close this tab and reopen the ?v=22 link</small></div>
+<div id="versionBanner">✅ VERSION v2.3<small>App-function init: full Holin post-bind burst so photo/AI buttons work. If you don't see v2.3, close this tab and reopen the ?v=23 link</small></div>
 <div id="pressCounter">0<small>photo presses</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v2.2-bridge</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v2.3-appinit</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -211,7 +211,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v2.2-bridge";
+var HOST_VERSION = "v2.3-appinit";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
@@ -583,7 +583,7 @@ function parseFrame(channel, b){
       };
       if (v === 0) {
         boundOnce = true; bound = true;
-        setTimeout(syncFileCount, 700);
+        setTimeout(postBindInit, 400); // v2.3: full Holin post-bind burst (was count-sync only)
         setPlain("Bound ✓", "I'm in, Angel. Press the AI button once to call me.");
         bubble("maria", "I'm in, Angel. Bound to your glasses. Press the AI button once and speak to me.");
         speak("I'm in, Angel. Bound to your glasses. Press the AI button once and speak to me.");
@@ -646,6 +646,13 @@ function parseFrame(channel, b){
     }
     if (ecmd === 0x0B && $("chkHeartbeat").checked && rxA) {
       writeChunked(rxA, parseHex("EA0003000B02"), "TX").catch(function(e){ log("SYS", "heartbeat reply failed: " + e.message); });
+    }
+    if (ecmd === 0x11 && b[5] === 3 && rxA) {
+      // v2.3: glasses ask "is the app in foreground?" (OtherAnalyzer 0x11/3 ->
+      // sendIsForeground). Holin always answers; we never did. Reply 1/0.
+      var fg = document.hidden ? "EA000400110300" : "EA000400110301";
+      log("SYS", "0x11/3 foreground query -> reply " + fg);
+      writeChunked(rxA, parseHex(fg), "TX").catch(function(e){ log("SYS", "foreground reply failed: " + e.message); });
     }
   }
 }
@@ -754,6 +761,80 @@ async function connectGatt(isReconnect){
     requestWake();
     startAudioKeepalive();
     tickUptime();
+}
+
+// ---------- v2.3 post-bind app-function init (Holin APK, code-proven) ----------
+// Angel 2026-12-24: photo button while our host bound -> glasses voice
+// "the app function is in use and is not currently supported"; AI button pop,
+// nothing. Earlier press (pre-pull) stored photo + file-count. No single
+// enable flag exists in Holin: after bind it always runs TWO bursts we never
+// sent (only file-count). Replay them verbatim, in Holin order:
+//  A) GetDeviceDataBiz.connectSend (glasses type 4, +800ms after device info):
+//     getDeviceSN, setTimeZoneSync, setTimeSync, getMtu(0), setLanguage
+//     (V2 then V1), sendKeyDefault (= log-only no-op in this build, skipped),
+//     getWifiState, getNetworkShareState(0), collapse/power/cpu/ota/license
+//     usage queries, requestWakeupSupport (EA 0x34/20).
+//  B) DeviceSettingSync.bindAfterSync (glasses): sendAppLLMConfig
+//     (search status on), syncFileCount(0), syncSchedule. (syncDirection is
+//     glasses2-only, skipped; MsgNotificationStatusSync is cloud, skipped.)
+// Frames: BleWatchServiceImpl / GlassesOrder / AppLLMOrderKt byte literals.
+function tzSyncFrame(){
+  var tz = "UTC";
+  try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch (e) {}
+  var offMin = -new Date().getTimezoneOffset(); // minutes east of UTC (raw approx)
+  var id = new Uint8Array(tz.length);
+  for (var k = 0; k < tz.length; k++) id[k] = tz.charCodeAt(k) & 255;
+  var f = new Uint8Array(10 + id.length);
+  f.set([0xEA, 0, 0, 0xFF, 0x93, 0x01, offMin >= 0 ? 0 : 1,
+         (Math.abs(offMin) >> 8) & 255, Math.abs(offMin) & 255, id.length]);
+  f.set(id, 10);
+  var len = f.length - 3; f[1] = (len >> 8) & 255; f[2] = len & 255;
+  return f;
+}
+function timeSyncFrame(){
+  var d = new Date(), y = d.getFullYear();
+  return new Uint8Array([0xAB, 0x00, 0x0B, 0xFF, 0x93, 0x80, 0x00,
+    (y >> 8) & 255, y & 255, d.getMonth() + 1, d.getDate(),
+    d.getHours(), d.getMinutes(), d.getSeconds()]);
+}
+var postBindInitRunning = false;
+async function postBindInit(){
+  if (!rxA || postBindInitRunning) { log("SYS", "APPINIT skipped (no link or already running)."); return; }
+  postBindInitRunning = true;
+  var frames = [
+    ["getDeviceSN", "AB0003FFAA80"],
+    ["setTimeZoneSync", tzSyncFrame()],
+    ["setTimeSync", timeSyncFrame()],
+    ["getMtu(0)", "AB0004FFA78000"],
+    ["setBandLanguage2 en-US(83)", "EA0004FF7B0153"],
+    ["setBandLanguage en(1)", "AB0004FF7B8001"],
+    ["getWifiState", "EA0003003303"],
+    ["getNetworkShareState(0)", "EA0004002D0200"],
+    ["requestDeviceCollapseData", "EA0003FE0001"],
+    ["requestDevicePowerConsumption", "EA0003FE0002"],
+    ["requestDeviceCpuUsed", "EA0003FE0003"],
+    ["requestDeviceOtaResult", "EA0003FE0004"],
+    ["requestDeviceLicense", "EA0003FE0030"],
+    ["requestWakeupSupport 0x34/20", "EA0003003414"],
+    ["sendAppLLMConfig search-on", "EA0004003C0901"],
+    ["syncFileCount(0)", "EA000400340500"],
+    ["syncSchedule", "EA0003003602"]
+  ];
+  log("SYS", "APPINIT post-bind init start (" + frames.length + " Holin frames) — then press photo/AI button.");
+  try {
+    for (var i = 0; i < frames.length; i++) {
+      if (!rxA || (device && device.gatt && !device.gatt.connected)) {
+        log("SYS", "APPINIT aborted at " + (i + 1) + "/" + frames.length + " — link down."); return;
+      }
+      var bytes = typeof frames[i][1] === "string" ? parseHex(frames[i][1]) : frames[i][1];
+      log("SYS", "APPINIT " + (i + 1) + "/" + frames.length + " " + frames[i][0]);
+      await writeChunked(rxA, bytes, "TX");
+      await sleep(120);
+    }
+    log("SYS", "APPINIT done ✓ — app functions should be enabled. Press FRONT photo button, then REAR AI button, export log.");
+  } catch (e) {
+    log("SYS", "APPINIT failed: " + e.message + " — export log to Maria.");
+  } finally { postBindInitRunning = false; }
 }
 
 var bindInProgress = false, bindVerdictTimer = null, bindAttempt = 0;
