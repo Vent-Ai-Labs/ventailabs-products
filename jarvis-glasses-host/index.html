@@ -816,7 +816,7 @@ function parseFrame(channel, b){
     var cmd = b[4];
     if (cmd === 0x20 && b.length >= 8) {
       var flags = b[7];
-      log("SYS", "0x20 supports: pairing=" + (flags & 1 ? "yes" : "no") + " audio=" + (flags & 2 ? "yes" : "no"));
+      log("SYS", "0x20 supports: platform=" + b[6] + " (12=579 VStream family) pairing=" + (flags & 1 ? "yes" : "no") + " audio=" + (flags & 2 ? "yes" : "no") + " raw=" + hex(b));
       setVerdict("Glasses answered the hello (pairing " + (flags & 1 ? "supported" : "not flagged") + ", audio " + (flags & 2 ? "supported" : "not flagged") + "). Bind continues…", "warn");
     } else if (cmd === 0xE0 && b.length >= 7) {
       var v = b[6];
