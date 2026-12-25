@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v2.7 — VentAiLabs</title>
+<title>Jarvis Glasses Host v2.8 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -54,11 +54,11 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v2.7<small>Simple mode: Connect, Talk, Photo, Log. Everything else is under More. If you don't see v2.7, close this tab and reopen the ?v=27 link</small></div>
+<div id="versionBanner">✅ VERSION v2.8<small>Watch Live = glasses video stream (VStream). If you don't see v2.8, close this tab and reopen the ?v=28 link</small></div>
 <div id="pressCounter">📞 CALL<small>AI button — speak now</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v2.7-aibutton-only</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v2.8-live</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -72,6 +72,9 @@
   </div>
   <button id="btnTalk">🎙️ Talk to Maria</button>
   <button id="btnPullMain" class="primary" disabled>📷 Photo Pull</button>
+  <button id="btnLiveMain" style="background:#065f46;border-color:#065f46;color:#fff;font-size:22px;padding:22px" disabled>🎥 Watch Live — Maria sees through the glasses</button>
+  <img id="liveImg" alt="Live glasses view" style="display:none;width:100%;border-radius:12px;margin-bottom:10px">
+  <div id="liveState" class="note" style="text-align:center;font-size:15px;margin-bottom:12px">Live: off. Watch Live asks the glasses for their video stream; frames show here and go to Maria.</div>
   <button id="btnExport2">📤 Export Log to Maria</button>
   <button id="btnRealtime" style="background:#7c2d12;border-color:#f59e0b;color:#fff;font-size:22px;padding:22px" class="more">📞 REALTIME CALL — phone-style, interrupt me anytime</button>
   <div id="rtState" class="note more" style="text-align:center;font-size:16px;margin-bottom:12px">Realtime: off. Needs brain URL below (wss://…/v1/voice derived automatically).</div>
@@ -213,7 +216,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v2.7-aibutton-only";
+var HOST_VERSION = "v2.8-live";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
@@ -274,6 +277,7 @@ function setConnected(on, label){
   $("btnInfo").disabled = !on;
   $("btnFind").disabled = !on;
   $("btnPull").disabled = !on; var pm=$("btnPullMain"); if(pm) pm.disabled=!on;
+  var lm=$("btnLiveMain"); if(lm && !live.active) lm.disabled=!on;
   $("btnSyncCount").disabled = !on;
   $("btnTriggerPhoto").disabled = !on;
   updateLabButtons();
@@ -490,6 +494,14 @@ function finishPullFile(ok){
   $("pullProgress").textContent = (ok ? "✅ Pulled " : "⚠️ Pulled with CRC warning: ") + f.name + " · " + f.data.length + "B · " + f.type;
   setPullState(ok ? "done ✓" : "done (CRC warn)");
   log("SYS", "FILE " + (ok ? "OK" : "CRC-WARN") + " " + f.name + " " + f.data.length + "B type=" + f.type);
+  // v2.8 frame-session: pulled photo IS the live frame. Show it, bridge
+  // throttled via showLiveFrame, skip the normal photo bridge path.
+  if (live.active && live.mode === "frames" && isImg) {
+    live.frames++; live.frameTimes.push(Date.now());
+    showLiveFrame(f.data, "🎥 FRAME-SESSION");
+    setTimeout(syncFileCount, 800);
+    return;
+  }
   // v2.2: photo-pull completion -> Maria Bridge (clean JPEG only; the
   // bridge field is photo_jpeg_base64). Reply spoken by the wrapper.
   if (ok && isImg && f.data[0] === 0xFF && f.data[1] === 0xD8) {
@@ -555,20 +567,38 @@ async function handleFileFrame(b){
       await ackB(new Uint8Array([0xB1, blockNo >> 8, blockNo & 255, 0]));
     }
   } else if (b[0] === 0xA2 && b.length >= 13) {
-    // v2.6 AI button (Holin AppLLM, code-proven): A2 stream head
-    // A2 <streamId u32BE> <type u16BE> <packetSize u16BE> <fileSize u32BE>
-    // type1 = AI voice Opus 16kHz. Host must ACK A3<sid>01 on channel B
-    // immediately (FileTransferMgr), even before wake-result reply.
-    aiStream.id = b.slice(1, 5);
-    aiStream.type = (b[5] << 8) | b[6];
-    aiStream.packetSize = (b[7] << 8) | b[8];
+    // A2 stream head: A2 <streamId u32BE> <type u16BE> <packetSize u16BE> <fileSize u32BE>
+    // type1 = AI voice Opus 16kHz (v2.6). type23 (0x17) = VStream VIDEO:
+    // JPEG frames + Opus chunks (VStreamProtocol.STREAM_TYPE_VIDEO=23,
+    // Holin classes7). Host ACKs A3<sid>01 on channel B immediately.
+    var a2Type = (b[5] << 8) | b[6], a2Pkt = (b[7] << 8) | b[8], a2Sid = b.slice(1, 5);
+    if (a2Type === 23) {
+      live.sid = a2Sid; live.packetSize = a2Pkt; live.gotA2 = true;
+      if (live.a2Timer) { clearTimeout(live.a2Timer); live.a2Timer = null; }
+      log("SYS", "🎥 A2 VIDEO stream head type=23 packetSize=" + a2Pkt + " sid=" + hex(a2Sid) + " — ACK A3/01, frames should flow");
+      setLiveState("🎥 Video stream open (packet " + a2Pkt + "B) — waiting for first frame…");
+      await ackB(new Uint8Array([0xA3, a2Sid[0], a2Sid[1], a2Sid[2], a2Sid[3], 1]));
+      armLiveStall();
+      return;
+    }
+    aiStream.id = a2Sid;
+    aiStream.type = a2Type;
+    aiStream.packetSize = a2Pkt;
     aiStream.packets = 0; aiStream.bytes = 0; aiStream.chunks = [];
     log("SYS", "🎙 A2 stream head type=" + aiStream.type + " packetSize=" + aiStream.packetSize + " sid=" + hex(aiStream.id) + " — ACK A3/01");
     await ackB(new Uint8Array([0xA3, aiStream.id[0], aiStream.id[1], aiStream.id[2], aiStream.id[3], 1]));
     armAiStreamEos();
   } else if (b[0] === 0xA4 && b.length >= 8) {
-    // A4 <streamId u32BE> <packetNo u16BE> <status> <Opus payload>
-    // No per-packet ACK in Holin. Collect; EOS is host VAD/timeout.
+    // A4 <streamId u32BE> <packetNo u16BE> <status> <payload>
+    // Video: payload = VStream chunks (22B "VS" header + JPEG/Opus slice).
+    // Voice type1: payload = Opus. Route by active stream, not guesswork.
+    if (live.active && live.sid && b[1] === live.sid[0] && b[2] === live.sid[1] && b[3] === live.sid[2] && b[4] === live.sid[3]) {
+      live.packets++; live.bytes += b.length - 8; live.lastA4At = Date.now();
+      if (live.packets === 1) log("SYS", "🎥 A4 video flowing (first packet, payload " + (b.length - 8) + "B)");
+      vstreamFeed(b.slice(8));
+      armLiveStall();
+      return;
+    }
     aiStream.packets++; aiStream.bytes += b.length - 8;
     if (aiStream.type === 1) aiStream.chunks.push(b.slice(8));
     if (aiStream.packets === 1) log("SYS", "🎙 A4 Opus flowing (first packet, payload " + (b.length - 8) + "B) — glasses mic is streaming to OUR host.");
@@ -577,6 +607,174 @@ async function handleFileFrame(b){
 }
 // v2.6 AppLLM session state (0x3C wake + type-1 Opus stream)
 var aiStream = { id: null, type: 0, packetSize: 0, packets: 0, bytes: 0, chunks: [], eosTimer: null, active: false };
+
+// ---------- v2.8 Watch Live: VStream video (Holin classes7, code-proven) ----------
+// Enter: EA00050034110101 (mediaCmd(1) = deviceControl type1 video on).
+// Glasses answer media-status EA .. 00 34 11 <msgType><type><action><result><reason>,
+// then A2 type23 head on channel B; host A3<sid>01; A4 payloads carry
+// VStream chunks: 22B header "VS" ver1 flags seqLE32 tsLE32 payloadSizeLE16
+// offsetLE16 dataLenLE16 jpegLenLE16 audioLenLE16, then data slice of
+// [JPEG | Opus]. Frame complete at offset+dataLen == payloadSize.
+// Exit: A3<sid>02 + EA00050034110100.
+// Holin gates VStream to "579" glasses (is579Glasses) and needs MTU>65
+// (packet_size=MTU-11; <=54 device won't build stream). JM91 support is
+// UNPROVEN on-wire — if no A2 in 8s we say so and fall back to a rapid
+// photo frame-session (trigger + pull loop), never fake video.
+var live = { active: false, mode: "off", sid: null, packetSize: 0, gotA2: false,
+  packets: 0, bytes: 0, frames: 0, badFrames: 0, startedAt: 0, lastA4At: 0,
+  lastFrameAt: 0, frameTimes: [], buf: new Uint8Array(0), pending: {},
+  a2Timer: null, stallTimer: null, bridgeLastAt: 0, imgUrl: null,
+  frameTimer: null, frameCount: 0, frameBusy: false };
+function setLiveState(msg){ var el = $("liveState"); if (el) el.textContent = msg; }
+function liveFps(){
+  var cutoff = Date.now() - 5000;
+  live.frameTimes = live.frameTimes.filter(function(t){ return t >= cutoff; });
+  return (live.frameTimes.length / 5).toFixed(1);
+}
+function showLiveFrame(jpeg, label){
+  var blob = new Blob([jpeg], { type: "image/jpeg" });
+  var url = URL.createObjectURL(blob);
+  var img = $("liveImg"); img.src = url; img.style.display = "block";
+  if (live.imgUrl && URL.revokeObjectURL) URL.revokeObjectURL(live.imgUrl);
+  live.imgUrl = url;
+  setLiveState(label + " · " + liveFps() + " fps · frame " + live.frames +
+    " · " + Math.round(jpeg.length / 102.4) / 10 + "KB · " +
+    Math.round(live.bytes / 1024) + "KB streamed");
+  // Send to Maria at most every 20s: bridge reply takes 10-60s, per-frame
+  // events would bury her queue. First frame goes immediately.
+  if (bridgeConfigured() && Date.now() - live.bridgeLastAt >= 20000) {
+    live.bridgeLastAt = Date.now();
+    sendToMariaBridge("photo", "Live frame from Angel's JM91 glasses (Watch Live, frame " + live.frames + "). What do you see? Keep it short.", bytesToBase64(jpeg), {});
+  }
+}
+function vstreamEmit(seq, payload, jpegLen, audioLen){
+  var jpeg = payload.slice(0, jpegLen);
+  if (jpegLen < 4 || jpeg[0] !== 0xFF || jpeg[1] !== 0xD8 || jpeg[jpegLen - 2] !== 0xFF || jpeg[jpegLen - 1] !== 0xD9) {
+    live.badFrames++;
+    if (live.badFrames <= 3) log("SYS", "🎥 bad JPEG frame seq=" + seq + " len=" + jpegLen + " dropped");
+    return;
+  }
+  live.frames++; live.lastFrameAt = Date.now(); live.frameTimes.push(Date.now());
+  if (live.frames === 1) log("SYS", "🎥 FIRST LIVE FRAME seq=" + seq + " jpeg=" + jpegLen + "B audio=" + audioLen + "B — camera is streaming to OUR host.");
+  showLiveFrame(jpeg, "🎥 LIVE");
+}
+function vstreamFeed(data){
+  var nb = new Uint8Array(live.buf.length + data.length);
+  nb.set(live.buf); nb.set(data, live.buf.length); live.buf = nb;
+  var pos = 0;
+  while (true) {
+    // resync to magic "VS" (0x56 0x53)
+    var magic = -1;
+    for (var i = pos; i + 1 < live.buf.length; i++) {
+      if (live.buf[i] === 0x56 && live.buf[i + 1] === 0x53) { magic = i; break; }
+    }
+    if (magic < 0) { pos = Math.max(pos, live.buf.length - 1); break; }
+    pos = magic;
+    if (live.buf.length - pos < 22) break;
+    var b = live.buf;
+    var le16 = function(o){ return b[o] | (b[o + 1] << 8); };
+    var le32 = function(o){ return (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0; };
+    var ver = b[pos + 2], flags = b[pos + 3], seq = le32(pos + 4);
+    var payloadSize = le16(pos + 12), offset = le16(pos + 14), dataLen = le16(pos + 16);
+    var jpegLen = le16(pos + 18), audioLen = le16(pos + 20);
+    if (ver !== 1 || payloadSize === 0 || offset + dataLen > payloadSize || jpegLen + audioLen !== payloadSize) {
+      pos++; continue; // bad header: skip a byte, resync (Holin parser parity)
+    }
+    if (live.buf.length - pos < 22 + dataLen) break; // wait for rest of chunk
+    var slice = b.slice(pos + 22, pos + 22 + dataLen);
+    pos += 22 + dataLen;
+    var p = live.pending[seq];
+    if (!p) {
+      if (offset !== 0) continue; // first chunk missing: frame dead (assembler parity)
+      p = live.pending[seq] = { buf: new Uint8Array(payloadSize), received: 0, jpegLen: jpegLen, audioLen: audioLen };
+      var keys = Object.keys(live.pending);
+      if (keys.length > 16) delete live.pending[keys[0]];
+    }
+    if (offset !== p.received) { delete live.pending[seq]; continue; } // gap: whole frame void
+    p.buf.set(slice, offset); p.received = offset + dataLen;
+    if (p.received >= payloadSize) { delete live.pending[seq]; vstreamEmit(seq, p.buf, p.jpegLen, p.audioLen); }
+  }
+  live.buf = live.buf.slice(pos);
+  if (live.buf.length > 65536) live.buf = live.buf.slice(live.buf.length - 1024);
+}
+function armLiveStall(){
+  if (live.stallTimer) clearTimeout(live.stallTimer);
+  live.stallTimer = setTimeout(function(){
+    if (!live.active || live.mode !== "vstream") return;
+    log("SYS", "🎥 live stall: no A4 for 10s (frames=" + live.frames + "). Stopping cleanly.");
+    setLiveState("🎥 Stream stalled (no data 10s) — stopped. Export log to Maria.");
+    stopLive("stall");
+  }, 10000);
+}
+async function startLive(){
+  if (!rxA) { setLiveState("Live: connect + bind first, Angel."); return; }
+  if (live.active) { stopLive("tap"); return; }
+  live.active = true; live.mode = "vstream"; live.gotA2 = false; live.sid = null;
+  live.packets = 0; live.bytes = 0; live.frames = 0; live.badFrames = 0;
+  live.buf = new Uint8Array(0); live.pending = {}; live.frameTimes = [];
+  live.startedAt = Date.now(); live.bridgeLastAt = 0;
+  $("btnLiveMain").textContent = "⏹ Stop Live";
+  setLiveState("🎥 Asking glasses for video stream…");
+  setPlain("Watch Live…", "Asking the glasses for their video stream, Angel.");
+  log("SYS", "🎥 Watch Live start: mediaCmd enter EA00050034110101");
+  try { await writeChunked(rxA, parseHex("EA00050034110101"), "TX"); }
+  catch (e) { log("SYS", "live enter failed: " + e.message); stopLive("error"); return; }
+  live.a2Timer = setTimeout(function(){
+    if (!live.active || live.gotA2) return;
+    log("SYS", "🎥 no A2 video head in 8s — JM91 may not support VStream (579-gated in Holin) or MTU too small. Falling back to photo frame-session.");
+    setLiveState("🎥 No video stream from glasses — switching to photo frame-session (a frame every few seconds).");
+    startFrameSession();
+  }, 8000);
+}
+async function stopLive(why){
+  if (!live.active && live.mode === "off") return;
+  var wasMode = live.mode;
+  live.active = false; live.mode = "off";
+  if (live.a2Timer) { clearTimeout(live.a2Timer); live.a2Timer = null; }
+  if (live.stallTimer) { clearTimeout(live.stallTimer); live.stallTimer = null; }
+  if (live.frameTimer) { clearTimeout(live.frameTimer); live.frameTimer = null; }
+  $("btnLiveMain").textContent = "🎥 Watch Live — Maria sees through the glasses";
+  $("btnLiveMain").disabled = !rxA;
+  log("SYS", "🎥 Watch Live stop (" + why + ", mode=" + wasMode + ", frames=" + live.frames + ", bytes=" + live.bytes + ")");
+  if (wasMode === "vstream" && rxA) {
+    if (live.sid) await ackB(new Uint8Array([0xA3, live.sid[0], live.sid[1], live.sid[2], live.sid[3], 2]));
+    try { await writeChunked(rxA, parseHex("EA00050034110100"), "TX"); } catch (e) {}
+  }
+  setPlain("Bound ✓", "Live stopped. " + live.frames + " frames seen.");
+}
+// Fallback: rapid photo trigger + pull loop. Single-flight, hard cap,
+// bridge throttled in showLiveFrame. Auto-pull stall regression guard:
+// one pull at a time, 25s per-frame budget, stop on 2 failures.
+function startFrameSession(){
+  live.mode = "frames"; live.frameCount = 0; live.frameBusy = false;
+  var failures = 0;
+  async function step(){
+    if (!live.active || live.mode !== "frames") return;
+    if (live.frameCount >= 30) { setLiveState("🎥 Frame-session done (30 frames). Tap Watch Live to go again."); stopLive("cap"); return; }
+    live.frameBusy = true;
+    var before = fileCount;
+    try {
+      await writeChunked(rxA, parseHex("EA00050034110001"), "TX"); // photo trigger
+      log("SYS", "🎥 frame-session trigger photo " + (live.frameCount + 1) + "/30");
+      await sleep(2500);
+      await syncFileCount(); await sleep(800);
+      if (fileCount !== null && before !== null && fileCount <= before) throw new Error("count did not rise");
+      await pullFiles("live frame");
+      // wait for pull to finish (finishPullFile shows frame in frame mode)
+      var waited = 0;
+      while (pulling && waited < 25000) { await sleep(500); waited += 500; }
+      if (pulling) throw new Error("pull timeout");
+      failures = 0;
+    } catch (e) {
+      failures++;
+      log("SYS", "🎥 frame-session step failed: " + e.message + " (" + failures + "/2)");
+      if (failures >= 2) { setLiveState("🎥 Frame-session stopped after failures — export log."); stopLive("frame-fail"); return; }
+    }
+    live.frameBusy = false; live.frameCount++;
+    live.frameTimer = setTimeout(step, 1500);
+  }
+  step();
+}
 function armAiStreamEos(){
   if (aiStream.eosTimer) clearTimeout(aiStream.eosTimer);
   aiStream.eosTimer = setTimeout(finishAiStream, 2500); // silence gap = end of turn (host VAD stand-in)
@@ -681,6 +879,13 @@ function parseFrame(channel, b){
       if (fileCount > 0 && $("chkAutoPull").checked && boundOnce) {
         setTimeout(function(){ pullFiles("auto after count=" + fileCount); }, 900);
       }
+    }
+    if (ecmd === 0x34 && b[5] === 17 && b.length >= 11) {
+      // Media status (GlassesAnalyzer.handlerDeviceOperation):
+      // EA .. 00 34 11 <msgType 0=ack/1=report><type 0=photo/1=video/2=audio><action><result><reason>
+      log("SYS", "🎥 media-status msgType=" + b[6] + " type=" + b[7] + " action=" + b[8] + " result=" + b[9] + " reason=" + b[10]);
+      if (b[7] === 1 && b[8] === 1 && b[9] !== 0 && live.active)
+        setLiveState("🎥 Glasses rejected video (reason " + b[10] + ") — frame-session fallback in a few seconds…");
     }
     if (ecmd === 0x34 && b[5] !== 5) {
       // v2.7: other 0x34 family frames log only — press counting is
@@ -1017,6 +1222,7 @@ $("btnPhoto").addEventListener("click", function(){
 });
 $("btnPull").addEventListener("click", function(){ pullFiles("manual tap"); });
 $("btnPullMain").addEventListener("click", function(){ pullFiles("manual tap"); });
+$("btnLiveMain").addEventListener("click", function(){ startLive(); });
 $("btnSyncCount").addEventListener("click", syncFileCount);
 $("btnTriggerPhoto").addEventListener("click", async function(){
   if (!rxA) { setPlain("Not connected", "Connect the glasses before triggering a photo."); return; }
