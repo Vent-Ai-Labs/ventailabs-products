@@ -62,6 +62,7 @@
 
 <div class="card">
   <div id="plainStatus">Not connected</div>
+  <div class="note" id="batteryState" style="text-align:center;font-size:16px">🔋 Glasses battery: unknown yet</div>
   <div id="talkSub">Glasses on, Holin closed. Tap Connect once — after that I auto-connect and auto-bind.</div>
   <button id="btnTalk">🎙️ Talk to Maria</button>
   <button id="btnTestVoice" style="background:#065f46;border-color:#065f46;color:#fff;font-size:20px;padding:20px">🔊 TEST VOICE — tap, you should hear Maria</button>
@@ -86,6 +87,7 @@
     <input id="brainUrl" placeholder="https://your-brain/v1/ask" autocomplete="off" autocapitalize="none">
   </label>
   <div class="note">Honest limits: voice recognition depends on Bluefy supporting the Web Speech API — unproven until you test it. If it doesn't, Talk records audio instead and tells you. Replies speak through your phone audio, which routes to the glasses when they're your Bluetooth audio output. No brain URL set = I answer locally on-page, not the full Maria brain yet.</div>
+  <button id="btnExport2">📤 Export Log to Maria (one tap)</button>
   <button id="btnDash">Show dashboard (hex log, lab, stability) ▾</button>
 </div>
 
@@ -192,7 +194,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v1.7-aibutton";
+var HOST_VERSION = "v1.7-aibutton-hardened";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 var manualDisconnect = false, reconnecting = false, keepTimer = null, wakeLock = null, boundOnce = false;
 
@@ -224,6 +226,16 @@ function log(tag, msg){
   $("log").appendChild(el);
   $("log").scrollTop = $("log").scrollHeight;
 }
+// v1.7 hardening: no silent failures — every uncaught error surfaces in log + plain words.
+window.addEventListener("error", function(ev){
+  try { log("SYS", "⚠️ Page error: " + (ev.message || ev.type) + " — export log to Maria."); } catch (e) {}
+});
+window.addEventListener("unhandledrejection", function(ev){
+  try {
+    var r = ev.reason;
+    log("SYS", "⚠️ Unhandled async error: " + (r && r.message ? r.message : String(r)) + " — export log to Maria.");
+  } catch (e) {}
+});
 function setVerdict(text, cls){
   var v = $("verdict");
   v.textContent = text;
@@ -254,25 +266,37 @@ function updateLabButtons(){
 }
 function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
 
-async function writeChunked(char, bytes, tag){
-  // >20B frames: first 20B raw, then seq-byte + 19B chunks (proven framing).
-  if (bytes.length <= 20) {
-    await char.writeValueWithoutResponse(bytes);
-    log(tag, hex(bytes));
-    return;
-  }
-  await char.writeValueWithoutResponse(bytes.slice(0, 20));
-  log(tag, hex(bytes.slice(0, 20)) + " (chunk 0)");
-  var seq = 0, off = 20;
-  while (off < bytes.length) {
-    var part = bytes.slice(off, off + 19);
-    var frame = new Uint8Array(part.length + 1);
-    frame[0] = seq; frame.set(part, 1);
-    await char.writeValueWithoutResponse(frame);
-    log(tag, hex(frame) + " (seq " + seq + ")");
-    seq++; off += 19;
-    await sleep(30);
-  }
+// v1.7 hardening: serialize ALL BLE writes through one queue so keepalive,
+// bind, heartbeat and file ACKs can never collide mid-frame on GATT.
+// Chunk safety: never write >20B in one BLE packet (default MTU payload);
+// >20B frames: first 20B raw, then seq-byte + 19B chunks (proven framing).
+var writeQueue = Promise.resolve();
+function writeChunked(char, bytes, tag){
+  var job = writeQueue.then(async function(){
+    if (!char) throw new Error("write characteristic missing (not connected?)");
+    if (!bytes || !bytes.length) throw new Error("empty write refused");
+    if (device && device.gatt && !device.gatt.connected) throw new Error("glasses disconnected before write");
+    if (bytes.length <= 20) {
+      await char.writeValueWithoutResponse(bytes);
+      log(tag, hex(bytes));
+      return;
+    }
+    await char.writeValueWithoutResponse(bytes.slice(0, 20));
+    log(tag, hex(bytes.slice(0, 20)) + " (chunk 0)");
+    var seq = 0, off = 20;
+    while (off < bytes.length) {
+      var part = bytes.slice(off, off + 19);
+      var frame = new Uint8Array(part.length + 1);
+      frame[0] = seq; frame.set(part, 1);
+      await char.writeValueWithoutResponse(frame);
+      log(tag, hex(frame) + " (seq " + seq + ")");
+      seq++; off += 19;
+      await sleep(30);
+    }
+  });
+  // Keep queue alive after a failed write; caller still sees the rejection.
+  writeQueue = job.catch(function(){});
+  return job;
 }
 
 function fmtDur(ms){
@@ -402,9 +426,10 @@ function setPullState(msg){
   $("pullState").textContent = "Files on glasses: " + (fileCount === null ? "unknown" : fileCount) + " · Pull: " + msg;
 }
 async function syncFileCount(){
-  if (!rxA) return;
+  if (!rxA) { log("SYS", "Sync count skipped — not connected."); return; }
   log("SYS", "Sync file count (EA000400340500)…");
-  await writeChunked(rxA, parseHex("EA000400340500"), "TX");
+  try { await writeChunked(rxA, parseHex("EA000400340500"), "TX"); }
+  catch (e) { log("SYS", "Sync count failed: " + e.message); setPullState("count sync failed — reconnect/bind, then Pull"); }
 }
 async function pullFiles(why){
   if (!rxA || pulling) { if (pulling) log("SYS", "Pull already running."); return; }
@@ -418,8 +443,8 @@ async function pullFiles(why){
 }
 async function ackB(bytes){
   if (!rxB) { log("SYS", "ACK skipped — no channel B write char."); return; }
-  await rxB.writeValueWithoutResponse(bytes);
-  log("TX", "B " + hex(bytes) + " (file ACK)");
+  try { await writeChunked(rxB, bytes, "TX"); log("SYS", "file ACK sent " + hex(bytes)); }
+  catch (e) { log("SYS", "File ACK failed: " + e.message + " — transfer may stall; export log."); }
 }
 function finishPullFile(ok){
   var f = pullFile; pullFile = null; pulling = false;
@@ -519,10 +544,14 @@ function parseFrame(channel, b){
         speak("I'm in, Angel. Bound to your glasses. Press the AI button once and speak to me.");
       }
       var m = msgs[v] || ["Bind verdict byte " + v + " (unknown). Export log to Maria.", "warn"];
+      if (bindVerdictTimer) { clearTimeout(bindVerdictTimer); bindVerdictTimer = null; }
+      bindInProgress = false; bindAttempt = 0;
       log("SYS", "0xE0 bind verdict=" + v);
       setVerdict(m[0], m[1]);
     } else if (cmd === 0x91 && b.length >= 8) {
       log("SYS", "0x91 battery: " + b[7] + "%" + (b[6] ? " (charging)" : ""));
+      var battEl = $("batteryState");
+      if (battEl) battEl.textContent = (b[7] <= 20 && !b[6] ? "🪫" : "🔋") + " Glasses battery: " + b[7] + "%" + (b[6] ? " (charging)" : "") + (b[7] <= 20 && !b[6] ? " — charge soon, Angel" : "");
     } else if (cmd === 0x92 && b.length >= 8) {
       log("SYS", "0x92 device info: fw " + b[6] + "." + String(b[7]).padStart(2, "0") + " raw=" + hex(b));
     } else if (cmd === 0x9B) {
@@ -576,21 +605,31 @@ function parseFrame(channel, b){
   }
 }
 
+var connecting = false, lastReconnectAt = 0;
+function watchDisconnect(dev){
+  if (!dev || dev._jarvisDisconnectWatched) return;
+  dev._jarvisDisconnectWatched = true;
+  dev.addEventListener("gattserverdisconnected", onDisconnected);
+}
 async function connect(){
-  if (!navigator.bluetooth) { $("noble").style.display = "block"; return; }
+  if (!navigator.bluetooth) { $("noble").style.display = "block"; setPlain("Open in Bluefy", "Web Bluetooth isn't available in this browser."); return; }
+  if (connecting) { log("SYS", "Connect already in progress — ignoring extra tap."); return; }
+  if (device && device.gatt && device.gatt.connected) { log("SYS", "Already connected — ignoring Connect tap."); return; }
+  connecting = true;
   try {
     log("SYS", "Requesting JM91…");
     device = await navigator.bluetooth.requestDevice({
       filters: [{ namePrefix: "JM91" }],
       optionalServices: [SVC_A, SVC_B]
     });
-    device.addEventListener("gattserverdisconnected", onDisconnected);
+    watchDisconnect(device);
     manualDisconnect = false;
     await connectGatt(false);
   } catch (e) {
     log("SYS", "Connect failed: " + e.message);
     setVerdict("Connect failed: " + e.message + " — is Holin closed? Glasses awake and nearby?", "bad");
-  }
+    setPlain("Not connected", "Connect failed: " + e.message + ". Glasses on, Holin closed, try again.");
+  } finally { connecting = false; }
 }
 
 function onDisconnected(){
@@ -599,6 +638,8 @@ function onDisconnected(){
     : document.hidden ? "page backgrounded / phone locked (iOS may suspend BLE)"
     : "link lost (range, glasses sleep/off, or another app took it)";
   log("SYS", "Disconnected after " + wasUp + ". Reason: " + reason + ".");
+  if (!manualDisconnect) setPlain("Disconnected — healing…", "Reason: " + reason + ". Auto-reconnect is on it.");
+  else setPlain("Not connected", "You disconnected. Tap Connect Glasses when ready.");
   rxA = null; rxB = null; connectedAt = null; bound = false;
   stopKeepalive(); releaseWake();
   setConnected(false, "Disconnected");
@@ -608,7 +649,10 @@ function onDisconnected(){
 }
 
 async function autoReconnect(){
-  if (reconnecting || !device) return;
+  if (reconnecting || connecting || !device) return;
+  // Storm guard: never start reconnect loops more than once per 3s.
+  if (Date.now() - lastReconnectAt < 3000) { log("SYS", "Reconnect storm guard — waiting."); return; }
+  lastReconnectAt = Date.now();
   reconnecting = true;
   var delays = [500, 1000, 2000, 3000, 5000, 5000, 8000, 8000, 15000, 15000, 30000, 30000];
   for (var i = 0; i < delays.length && !manualDisconnect; i++) {
@@ -643,7 +687,7 @@ async function connectGatt(isReconnect){
     rxA = await svcA.getCharacteristic(RX_A);
     var txA = await svcA.getCharacteristic(TX_A);
     await txA.startNotifications();
-    txA.addEventListener("characteristicvaluechanged", onNotify("A"));
+    if (!txA._jarvisListening) { txA._jarvisListening = true; txA.addEventListener("characteristicvaluechanged", onNotify("A")); }
     log("SYS", "Channel A subscribed (0003 notify).");
     var bState = "not found";
     try {
@@ -651,7 +695,7 @@ async function connectGatt(isReconnect){
       rxB = await svcB.getCharacteristic(RX_B);
       var txB = await svcB.getCharacteristic(TX_B);
       await txB.startNotifications();
-      txB.addEventListener("characteristicvaluechanged", onNotify("B"));
+      if (!txB._jarvisListening) { txB._jarvisListening = true; txB.addEventListener("characteristicvaluechanged", onNotify("B")); }
       bState = "subscribed ✓";
       log("SYS", "Channel B subscribed (0013 notify).");
     } catch (e) {
@@ -667,8 +711,12 @@ async function connectGatt(isReconnect){
     tickUptime();
 }
 
+var bindInProgress = false, bindVerdictTimer = null, bindAttempt = 0;
 async function bind(){
-  if (!rxA) return;
+  if (!rxA) { log("SYS", "Bind tapped but not connected."); setPlain("Not connected", "Connect the glasses first, then Bind."); return; }
+  if (bindInProgress) { log("SYS", "Bind already in progress — ignoring extra tap."); return; }
+  bindInProgress = true;
+  bindAttempt++;
   try {
     setVerdict("Binding… watch the log for the verdict.", "warn");
     log("SYS", "Bind step 1/3: phone system hello");
@@ -681,15 +729,26 @@ async function bind(){
     await sleep(600);
     log("SYS", "Bind step 3/3: bind request (type 0 new, iPhone, uid 0)");
     await writeChunked(rxA, parseHex("AB000DFFE08000066950686F6E650130"), "TX");
-    log("SYS", "Bind sent. Waiting for 0xE0 verdict…");
-    setTimeout(function(){
-      if ($("verdict").textContent.indexOf("Binding") === 0 || $("verdict").textContent.indexOf("hello") > -1) {
-        setVerdict("No verdict yet. Export the log to Maria — the reply bytes tell us the next move.", "warn");
+    log("SYS", "Bind sent (attempt " + bindAttempt + "). Waiting for 0xE0 verdict…");
+    if (bindVerdictTimer) clearTimeout(bindVerdictTimer);
+    bindVerdictTimer = setTimeout(function(){
+      bindInProgress = false;
+      if (bound) return;
+      if (bindAttempt < 3 && rxA && device && device.gatt.connected) {
+        log("SYS", "No bind verdict in 5s — retrying bind (attempt " + (bindAttempt + 1) + " of 3)…");
+        setPlain("Binding… retrying", "Glasses didn't answer the bind yet. Trying again automatically.");
+        bind();
+      } else {
+        bindAttempt = 0;
+        setVerdict("No bind verdict after retries. Export the log to Maria — the reply bytes tell us the next move.", "warn");
+        setPlain("Connected, not bound", "Bind didn't get a verdict. Tap Bind again, or export the log to Maria.");
       }
     }, 5000);
   } catch (e) {
+    bindInProgress = false;
     log("SYS", "Bind failed: " + e.message);
     setVerdict("Bind write failed: " + e.message, "bad");
+    setPlain("Connected, not bound", "Bind failed: " + e.message + ". Tap Bind to retry.");
   }
 }
 
@@ -733,15 +792,15 @@ window.addEventListener("pageshow", function(){ startAudioKeepalive(); });
 document.addEventListener("touchstart", function(){ startAudioKeepalive(); }, {once: true});
 document.addEventListener("click", function(){ startAudioKeepalive(); }, {once: true});
 $("btnBind").addEventListener("click", bind);
-$("btnInfo").addEventListener("click", function(){ writeChunked(rxA, parseHex("AB0004FF928001"), "TX"); });
-$("btnFind").addEventListener("click", function(){ writeChunked(rxA, parseHex("AB0003FF7180"), "TX"); });
+$("btnInfo").addEventListener("click", function(){ writeChunked(rxA, parseHex("AB0004FF928001"), "TX").catch(function(e){ log("SYS", "Device info failed: " + e.message); }); });
+$("btnFind").addEventListener("click", function(){ writeChunked(rxA, parseHex("AB0003FF7180"), "TX").catch(function(e){ log("SYS", "Find failed: " + e.message); }); });
 $("chkLab").addEventListener("change", updateLabButtons);
 $("btnLabA").addEventListener("click", function(){
-  try { writeChunked(rxA, parseHex($("labHex").value), "LAB"); }
+  try { writeChunked(rxA, parseHex($("labHex").value), "LAB").catch(function(e){ log("SYS", "Lab write A failed: " + e.message); }); }
   catch (e) { log("SYS", "Lab hex error: " + e.message); }
 });
 $("btnLabB").addEventListener("click", function(){
-  try { writeChunked(rxB, parseHex($("labHex").value), "LAB"); }
+  try { writeChunked(rxB, parseHex($("labHex").value), "LAB").catch(function(e){ log("SYS", "Lab write B failed: " + e.message); }); }
   catch (e) { log("SYS", "Lab hex error: " + e.message); }
 });
 $("btnPhoto").addEventListener("click", function(){
@@ -751,9 +810,10 @@ $("btnPhoto").addEventListener("click", function(){
 $("btnPull").addEventListener("click", function(){ pullFiles("manual tap"); });
 $("btnSyncCount").addEventListener("click", syncFileCount);
 $("btnTriggerPhoto").addEventListener("click", async function(){
-  if (!rxA) return;
+  if (!rxA) { setPlain("Not connected", "Connect the glasses before triggering a photo."); return; }
   log("SYS", "Trigger photo: device-control 0x34/17 type0 action1 (EA00050034110001), then count sync.");
-  await writeChunked(rxA, parseHex("EA00050034110001"), "TX");
+  try { await writeChunked(rxA, parseHex("EA00050034110001"), "TX"); }
+  catch (e) { log("SYS", "Trigger photo failed: " + e.message); setPlain("Photo trigger failed", e.message + " — check connection, try again."); return; }
   setTimeout(syncFileCount, 1500);
 });
 $("btnVideo").addEventListener("click", function(){
@@ -773,6 +833,8 @@ $("btnExport").addEventListener("click", async function(){
     a.click();
   }
 });
+
+$("btnExport2").addEventListener("click", function(){ $("btnExport").click(); });
 
 // ---------- v1.6 Triple-click photo button = call Maria (5s window) ----------
 // v1.4 failed: 1.5s window too tight — each photo capture takes time, presses land seconds apart.
@@ -860,11 +922,19 @@ function bubble(who, text){
 }
 function speak(text){
   try {
-    if (!("speechSynthesis" in window)) { log("SYS", "TTS unavailable in this browser."); return; }
+    if (!("speechSynthesis" in window)) {
+      log("SYS", "TTS unavailable in this browser — Maria's words are on screen only.");
+      bubble("maria", "(voice unavailable in Bluefy — reading on screen) " + text);
+      return;
+    }
     speechSynthesis.cancel();
     var u = new SpeechSynthesisUtterance(text);
     u.rate = 1.02;
+    u.onerror = function(ev){ log("SYS", "TTS error: " + (ev.error || "unknown") + " — check audio output is JM91, tap TEST VOICE."); };
+    u.onstart = function(){ log("SYS", "TTS speaking (" + text.length + " chars)."); };
     speechSynthesis.speak(u);
+    // iOS quirk: synthesis can stall paused; nudge it.
+    setTimeout(function(){ try { if (speechSynthesis.paused) speechSynthesis.resume(); } catch (e) {} }, 300);
   } catch (e) { log("SYS", "TTS failed: " + e.message); }
 }
 async function askMaria(text){
@@ -876,11 +946,16 @@ async function askMaria(text){
   var reply = null;
   if (url) {
     try {
+      var ctrl = ("AbortController" in window) ? new AbortController() : null;
+      var fetchTimer = ctrl ? setTimeout(function(){ ctrl.abort(); }, 20000) : null;
       var res = await fetch(url, {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({transcript: text, brain: "fast"})
+        body: JSON.stringify({transcript: text, brain: "fast"}),
+        signal: ctrl ? ctrl.signal : undefined
       });
+      if (fetchTimer) clearTimeout(fetchTimer);
+      if (!res.ok) throw new Error("brain HTTP " + res.status);
       var data = await res.json();
       reply = data.reply || data.text || data.answer || JSON.stringify(data);
     } catch (e) {
@@ -921,6 +996,7 @@ function startListening(){
     recognition.onend = function(){
       listening = false; $("btnTalk").className = ""; $("btnTalk").textContent = "🎙️ Talk to Maria";
       if (finalText.trim()) askMaria(finalText.trim());
+      else { log("SYS", "STT ended with no transcript."); setPlain(bound ? "Bound ✓" : "Connected", "Didn't catch that — press the AI button and speak again, or type below."); }
     };
     recognition.start();
     listening = true;
@@ -999,7 +1075,7 @@ async function autoConnect(){
     var jm = devices.filter(function(d){ return (d.name || "").indexOf("JM91") === 0; })[0];
     if (!jm) { log("SYS", "No previously-permitted JM91 — tap Connect once."); return; }
     device = jm;
-    device.addEventListener("gattserverdisconnected", onDisconnected);
+    watchDisconnect(device);
     manualDisconnect = false;
     setPlain("Reconnecting…", "Found your glasses from last time. Connecting and binding automatically.");
     await connectGatt(false);
@@ -1013,6 +1089,10 @@ async function autoConnect(){
 // ---------- v1.5 cache-bust + voice both ways ----------
 var audioUnlocked = false;
 function unlockAudio(){
+  // Any tap: (re)unlock + resume audio sessions (iOS suspends them freely).
+  startAudioKeepalive();
+  if (audioKeepCtx && audioKeepCtx.resume) audioKeepCtx.resume();
+  if (sharedAudioCtx && sharedAudioCtx.resume) sharedAudioCtx.resume();
   if (audioUnlocked) return;
   audioUnlocked = true;
   try {
