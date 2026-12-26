@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v3.8 — VentAiLabs</title>
+<title>Jarvis Glasses Host v3.9 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -54,11 +54,11 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v3.8<small>AI button on glasses = live call, glasses mic, Maria's voice. If you don't see v3.8, close this tab and reopen the ?v=38 link</small></div>
+<div id="versionBanner">✅ VERSION v3.9<small>AI button on glasses = live call, glasses mic, Maria's voice. If you don't see v3.9, close this tab and reopen the ?v=39 link</small></div>
 <div id="pressCounter">📞 CALL<small>AI button — speak now</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v3.8-micflow</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v3.9-a4restore</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -224,7 +224,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v3.8-micflow";
+var HOST_VERSION = "v3.9-a4restore";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 function callLive(){ return typeof museCall !== 'undefined' && museCall.on; }
 var pendingAppInit=false, pendingBindRetry=false;
@@ -331,6 +331,12 @@ function writeChunked(char, bytes, tag){
   writeQueue = job.catch(function(){});
   return job;
 }
+// v3.9 priority lane: wake-result/VAD/A3 ACK bypass queue backlog
+// (v3.8 wake-result TX lagged wake RX by 0.44s). Small frames only.
+function writePriority(char, bytes, tag){
+  if (!char) return Promise.reject(new Error("write characteristic missing"));
+  return char.writeValueWithoutResponse(bytes).then(function(){ log(tag, hex(bytes) + " (priority)"); });
+}
 
 function fmtDur(ms){
   var s = Math.floor(ms / 1000), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
@@ -432,12 +438,16 @@ function onNotify(channel){
   return function(event){
     lastSeenAt = Date.now();
     var dv = event.target.value; var bytes = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength); // respect DataView window
-    if (channel === "B" && bytes.length > 24) {
-      // v3.1: A4/A1 media frames arrive ~50/s — Angel's v3.0 log was
-      // 400 lines of spam burying the real errors. Log 1st + every 100th.
+    if (channel === "B") {
+      // v3.9: every B frame raw into exported log (DOM sampled to
+      // avoid main-thread stall at 50/s).
       var mk = bytes[0]; mediaLogCounts[mk] = (mediaLogCounts[mk] || 0) + 1;
-      if (mediaLogCounts[mk] === 1 || mediaLogCounts[mk] % 100 === 0)
-        log("RX", "B " + hex(bytes.slice(0, 12)) + "… (" + bytes.length + "B media frame #" + mediaLogCounts[mk] + ", logging 1/100)");
+      var rawLine = "[" + new Date().toISOString().substr(11, 12) + "] RX B " + hex(bytes);
+      logLines.push(rawLine);
+      if (bytes.length <= 24 || mediaLogCounts[mk] === 1 || mediaLogCounts[mk] % 100 === 0) {
+        var el2 = document.createElement("div"); el2.className = "rx"; el2.textContent = rawLine;
+        $("log").appendChild(el2); $("log").scrollTop = $("log").scrollHeight;
+      }
     } else {
       log("RX", channel + " " + hex(bytes) + "  |" + ascii(bytes) + "|");
     }
@@ -491,7 +501,7 @@ async function pullFiles(why){
 }
 async function ackB(bytes){
   if (!rxB) { log("SYS", "ACK skipped — no channel B write char."); return; }
-  try { await writeChunked(rxB, bytes, "TX"); log("SYS", "file ACK sent " + hex(bytes)); }
+  try { await writePriority(rxB, bytes, "TX"); log("SYS", "file ACK sent " + hex(bytes)); }
   catch (e) { log("SYS", "File ACK failed: " + e.message + " — transfer may stall; export log."); }
 }
 function finishPullFile(ok){
@@ -961,8 +971,10 @@ function parseFrame(channel, b){
       if (b[6] === 1) {
         log("SYS", "📞 AI BUTTON WAKE (0x3C/01/01) — replying wake-result ready EA0004003C0100");
         aiStream.active = true;
-        if (rxA) writeChunked(rxA, parseHex("EA0004003C0100"), "TX").catch(function(e){ log("SYS", "wake-result failed: " + e.message); });
-        // v3.4: NO VAD 3C0501 at wake — Holin sends it on server speech-start, after audio flows. Premature VAD + re-arm loop starved A4 in v3.3. Sent on first A4 instead.
+        if (rxA) writePriority(rxA, parseHex("EA0004003C0100"), "TX").catch(function(e){ log("SYS", "wake-result failed: " + e.message); });
+        // v3.9 restore v3.0 exact: VAD 3C0501 at wake (A4 flowed then;
+        // v3.4 removal + APPINIT frame removal = zero A4 in v3.8 log).
+        if (rxA) writePriority(rxA, parseHex("EA0004003C0501"), "TX").catch(function(){});
         setPlain("Listening…", "AI button — glasses mic streaming to Maria. Speak, Angel.");
         bubble("maria", "I'm here, Angel. Speak — your glasses mic is live.");
         noteAiButton(b);
@@ -1154,6 +1166,8 @@ async function postBindInit(){
     ["requestDeviceLicense", "EA0003FE0030"],
     ["requestWakeupSupport 0x34/20", "EA0003003414"],
     ["sendBtStatus bonded (FFE3/01)", "EA0004FFE30101"],
+    ["wakeupSwitch on 0x34/04", "EA000400340401"],
+    ["sendAppLLMConfig search-on", "EA0004003C0901"],
     ["syncFileCount(0)", "EA000400340500"],
     ["syncSchedule", "EA0003003602"]
   ];
