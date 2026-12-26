@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v4.3 — VentAiLabs</title>
+<title>Jarvis Glasses Host v4.4 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -54,11 +54,11 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v4.3<small>AI button on glasses = live call, glasses mic, Maria's voice. If you don't see v4.3, close this tab and reopen the ?v=43 link</small></div>
+<div id="versionBanner">✅ VERSION v4.4<small>AI button on glasses = live call, glasses mic, Maria's voice. if you don't see v4.4, close this tab and reopen the ?v=44 link</small></div>
 <div id="pressCounter">📞 CALL<small>AI button — speak now</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v4.3-delegation</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v4.4-confirmhangup</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -224,7 +224,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v4.3-delegation";
+var HOST_VERSION = "v4.4-confirmhangup";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 function callLive(){ return typeof museCall !== 'undefined' && museCall.on; }
 var pendingAppInit=false, pendingBindRetry=false;
@@ -986,7 +986,7 @@ function parseFrame(channel, b){
         log("SYS", "AI button close (0x3C/01/00) — session ended by glasses.");
         aiStream.active = false;
         if (aiStream.eosTimer) clearTimeout(aiStream.eosTimer);
-        if (typeof museCall !== "undefined" && museCall.on) { log("SYS", "📞 AI BUTTON hangup (close frame) — closing call now."); museCallStop("ai-button hangup"); }
+        if (typeof museCall !== "undefined" && museCall.on) { log("SYS", "📞 AI BUTTON press (close frame) during call."); museRequestHangup("ai-button close frame"); }
         else setPlain("Bound ✓", "AI session closed. Press AI button to call again.");
       }
     }
@@ -1355,7 +1355,9 @@ function showCallBanner(){
 var lastAiButtonAt = 0;
 function noteAiButton(raw){
   var now = Date.now();
-  if (now - lastAiButtonAt < 1200) { log("SYS", "AI button debounced (<1.2s, hold repeat). raw=" + hex(raw || [])); return; }
+  // v4.4: second press confirms hangup — never debounce it away.
+  var confirming = (typeof museCall !== "undefined" && museCall.on && museCall.confirmHangupAt);
+  if (!confirming && now - lastAiButtonAt < 1200) { log("SYS", "AI button debounced (<1.2s, hold repeat). raw=" + hex(raw || [])); return; }
   lastAiButtonAt = now;
   var chk = $("chkAiCall");
   if (chk && !chk.checked) { log("SYS", "AI button pressed but toggle is OFF — not calling."); return; }
@@ -1364,9 +1366,9 @@ function noteAiButton(raw){
   // v2.9: AI button starts the live Muse Realtime Voice call (phone
   // mic -> bridge relay -> muse-realtime-voice-1.0, delegation to Maria).
   if (typeof museCallStart === "function") {
-    // v4.2: rear AI press while call live ALWAYS hangs up immediately.
-    // v4.1 barge-in ate Angel's stop press while a reply played.
-    if (museCall.on) { log("SYS", "📞 AI BUTTON hangup — closing call now."); museCallStop("ai-button hangup"); }
+    // v4.4 (Angel): press during call asks first — she checks if he
+    // meant to end it; second press / voice yes hangs up, no/10s stays.
+    if (museCall.on) { log("SYS", "📞 AI BUTTON press during call."); museRequestHangup("ai-button"); }
     else museCallStart("ai-button");
   }
 }
@@ -2404,7 +2406,8 @@ var museCall = { ws: null, stream: null, ctx: null, node: null, on: false,
   micSource: "none", decoder: null, opusTs: 0, opusFrames: 0, pcmQueue: [],
   sessionReady: false, delegating: false, sessionTimer: null, heardVoiceAudio: false, outGain: null, deltaCount: 0, deltaBytes: 0, playedSamples: 0, outEl: null,
   gatedFrames: 0, gatedTotal: 0, noiseFrames: 0, lastVoiceAt: 0, silenceTimer: null, costTimer: null,
-  turnTranscript: "", speechStartedAt: 0, finalTranscriptAt: 0, history: [], delegationChain: null, bridgeOk: null };
+  turnTranscript: "", speechStartedAt: 0, finalTranscriptAt: 0, history: [], delegationChain: null, bridgeOk: null,
+  confirmHangupAt: 0, confirmHangupTimer: null };
 function modelKeyGet(){ try { return localStorage.getItem(MODEL_KEY_LS) || ""; } catch (e) { return ""; } }
 function modelKeySet(v){ try { if (v) localStorage.setItem(MODEL_KEY_LS, v); else if (localStorage.removeItem) localStorage.removeItem(MODEL_KEY_LS); else localStorage.setItem(MODEL_KEY_LS, ""); } catch (e) {} }
 function museCallSetState(text){
@@ -2567,9 +2570,75 @@ function museStopPlayback(){
   museCall.sources.forEach(function(s){ try { s.stop(); } catch (e) {} });
   museCall.sources = []; museCall.playAt = 0;
 }
+// v4.4 confirm-hangup (Angel's ask): press during call -> voice model
+// asks, in her own generated words, if he meant to end it. No canned
+// spoken line: host sends only a factual developer instruction +
+// response.create. Second press or voice yes = hangup; voice no or
+// 10s timeout = stay on call. Billing guards unchanged (60s silence,
+// 30-min cap); silence guard pauses only during the 10s window.
+function museClearConfirmHangup(why){
+  if (museCall.confirmHangupTimer) { clearTimeout(museCall.confirmHangupTimer); museCall.confirmHangupTimer = null; }
+  if (museCall.confirmHangupAt) log("SYS", "📞 hangup confirmation cleared (" + why + ") — staying on call.");
+  museCall.confirmHangupAt = 0;
+}
+function museRequestHangup(source){
+  if (!museCall.on) return;
+  if (museCall.confirmHangupAt) {
+    log("SYS", "📞 second press (" + source + ") — confirmed, hanging up now.");
+    museCallStop("ai-button hangup confirmed");
+    return;
+  }
+  museCall.confirmHangupAt = Date.now();
+  museCall.lastVoiceAt = Date.now(); // question + answer window is activity
+  museStopPlayback(); // cut current reply so she can ask cleanly
+  log("SYS", "📞 hangup confirmation pending (" + source + ") — asking Angel; second press or voice yes ends, no/10s stays.");
+  museCallSetState("confirm hangup? press again or say yes to end, no to stay…");
+  setPlain("📞 End call?", "Press rear AI again or say yes to end. Say no to stay.");
+  if (museCall.ws && museCall.ws.readyState === 1 && museCall.sessionReady) {
+    museCall.ws.send(museClientEvent("conversation.item.create", { item: {
+      type: "instruction", role: "developer",
+      content: [{ type: "input_text", text: "[Angel just pressed the rear AI button on his glasses during this call. Ask him briefly, sincerely and in your own words, whether he meant to end the call. Do not delegate this. Then wait for his answer.]" }] } }));
+    museCall.ws.send(museClientEvent("response.create", {}));
+  } else {
+    log("SYS", "📞 confirm question not sent (ws not ready) — second press still hangs up, 10s timeout stays.");
+  }
+  museCall.confirmHangupTimer = setTimeout(function(){
+    if (!museCall.on || !museCall.confirmHangupAt) return;
+    museClearConfirmHangup("10s timeout, no answer");
+    museCallSetState("live ✓ — staying on call. Just talk, Angel.");
+    setPlain("📞 Live with Maria", "Talk normally. Rear AI button asks before ending.");
+    if (museCall.ws && museCall.ws.readyState === 1 && museCall.sessionReady)
+      museCall.ws.send(museClientEvent("conversation.item.create", { item: {
+        type: "instruction", role: "developer",
+        content: [{ type: "input_text", text: "[Angel did not answer the end-call question, so the call is staying open. No need to mention this unless it comes up.]" }] } }));
+  }, 10000);
+}
+// Returns true if transcript was a yes/no answer to the confirm question.
+function museConfirmHangupAnswer(transcript){
+  if (!museCall.confirmHangupAt) return false;
+  var t = " " + String(transcript || "").toLowerCase().replace(/[^a-z' ]/g, " ") + " ";
+  var yes = /\b(yes|yeah|yep|yup|end it|hang up|shut it|turn it off|end the call|i meant|do it)\b/.test(t);
+  var no = /\b(no|nope|nah|stay|keep going|don't|do not|not yet|keep it)\b/.test(t);
+  if (yes && !no) {
+    log("SYS", "📞 voice yes to hangup confirmation — hanging up now. transcript=" + JSON.stringify(transcript));
+    museCallStop("voice-confirmed hangup");
+    return true;
+  }
+  if (no) {
+    log("SYS", "📞 voice no to hangup confirmation — staying. transcript=" + JSON.stringify(transcript));
+    museClearConfirmHangup("voice no");
+    museCallSetState("live ✓ — staying on call. Just talk, Angel.");
+    setPlain("📞 Live with Maria", "Talk normally. Rear AI button asks before ending.");
+    return true;
+  }
+  log("SYS", "📞 transcript during hangup confirmation was neither yes nor no — window stays open. transcript=" + JSON.stringify(transcript));
+  return false;
+}
 function museCallStop(why){
   var wasOn = museCall.on, elapsedS = museCall.startedAt ? (Date.now() - museCall.startedAt) / 1000 : 0;
   museCall.on = false; museStopPlayback();
+  if (museCall.confirmHangupTimer) { clearTimeout(museCall.confirmHangupTimer); museCall.confirmHangupTimer = null; }
+  museCall.confirmHangupAt = 0;
   if (museCall.silenceTimer) { clearInterval(museCall.silenceTimer); museCall.silenceTimer = null; }
   if (museCall.costTimer) { clearInterval(museCall.costTimer); museCall.costTimer = null; }
   if (wasOn) log("SYS", "📞 call ended (" + (why || "hangup") + ") after " + elapsedS.toFixed(0) + "s ≈ " + (elapsedS / 60 * 2).toFixed(1) + "¢ at $0.02/min. WS closing, audio+mic stopped.");
@@ -2715,10 +2784,10 @@ async function museDelegateRun(delegationId){
   museCall.ws.send(museClientEvent("response.create", {}));
   log("SYS", "📞 delegation_output sent id=" + delegationId + " chars=" + reply.length + " + response.create");
   museCallSetState("live ✓ — Maria answered, just talk.");
-  setPlain("📞 Live with Maria", "Talk normally. Rear AI button ends it.");
+  setPlain("📞 Live with Maria", "Talk normally. Rear AI button asks before ending.");
 }
 async function museCallStart(source){
-  if (museCall.on) { museCallStop("hangup"); return; }
+  if (museCall.on) { museRequestHangup(source || "toggle"); return; }
   var key = modelKeyGet();
   if (!key) { museCallSetState("⚠️ paste your voice key above and tap Save key on phone first — then rear AI button."); setPlain("Voice key needed", "Paste key once, Save, then press rear AI button."); return; }
   if (typeof WebSocket === "undefined") { museCallSetState("⚠️ WebSocket missing in this browser"); return; }
@@ -2736,18 +2805,19 @@ async function museCallStart(source){
   museCall.ws = ws; museCall.on = true; museCall.startedAt = Date.now(); museCall.latestTranscript = "";
   museCall.sessionReady = false; museCall.pcmQueue = []; museCall.heardVoiceAudio = false;
   museCall.turnTranscript = ""; museCall.latestTranscript = ""; museCall.speechStartedAt = 0; museCall.finalTranscriptAt = 0; museCall.history = []; museCall.delegationChain = null; museCall.bridgeOk = null;
+  museCall.confirmHangupAt = 0; if (museCall.confirmHangupTimer) { clearTimeout(museCall.confirmHangupTimer); museCall.confirmHangupTimer = null; }
   museBridgePrecheck();
   museCall.capTimer = setTimeout(function(){ if (museCall.on) museCallStop("30-min cap, billing guard"); }, 30 * 60 * 1000);
   museCall.lastVoiceAt = Date.now();
   // v4.2 billing guard: 60s no voice either way = auto-hangup; cost tick 30s.
   museCall.silenceTimer = setInterval(function(){
-    if (!museCall.on || museCall.delegating || museEchoGateActive()) return;
+    if (!museCall.on || museCall.delegating || museEchoGateActive() || museCall.confirmHangupAt) return; // v4.4: 10s confirm window, guard resumes after
     if (Date.now() - museCall.lastVoiceAt > 60000) { log("SYS", "📞 60s silence — auto-hangup (billing guard)."); museCallStop("60s silence auto-hangup"); }
   }, 5000);
   museCall.costTimer = setInterval(function(){
     if (!museCall.on) return;
     var s = (Date.now() - museCall.startedAt) / 1000;
-    log("SYS", "📞 call timer " + s.toFixed(0) + "s ≈ " + (s / 60 * 2).toFixed(1) + "¢ — rear AI button hangs up.");
+    log("SYS", "📞 call timer " + s.toFixed(0) + "s ≈ " + (s / 60 * 2).toFixed(1) + "¢ — rear AI button asks before ending.");
   }, 30000);
   museCall.sessionTimer = setTimeout(function(){
     if (museCall.on && !museCall.sessionReady)
@@ -2765,16 +2835,16 @@ async function museCallStart(source){
     if (typ === "session.created") {
       if (museCall.sessionTimer) { clearTimeout(museCall.sessionTimer); museCall.sessionTimer = null; } museCall.sessionReady = true;
       var v = (m.session && m.session.audio && m.session.audio.output && m.session.audio.output.voice) || MUSE_VOICE;
-      museCallSetState("live ✓ voice=" + v + " mic=" + museCall.micSource + (museCall.micSource==="glasses" && !museCall.opusFrames ? " — waiting for glasses mic stream, speak when mic opens…" : " — just talk, Angel. Interrupt anytime. Rear AI button hangs up."));
-      setPlain("📞 Live with Maria", "Talk normally. Rear AI button ends it.");
+      museCallSetState("live ✓ voice=" + v + " mic=" + museCall.micSource + (museCall.micSource==="glasses" && !museCall.opusFrames ? " — waiting for glasses mic stream, speak when mic opens…" : " — just talk, Angel. Interrupt anytime. Rear AI button asks, press again to end."));
+      setPlain("📞 Live with Maria", "Talk normally. Rear AI button asks before ending.");
       museFlushPcmQueue();
     }
     else if (typ === "response.output_audio.delta" && m.delta) { if (!museCall.heardVoiceAudio) { museCall.heardVoiceAudio = true; log("SYS", "📞 FIRST voice-model audio delta — any phrase before this line was glasses firmware, not Muse."); } musePlayPCM16(m.delta); }
-    else if (typ === "input_audio_buffer.speech_started") { if (museEchoGateActive()) log("SYS", "🔇 speech_started during reply = echo, ignored (playback continues; rear AI button hangs up)."); else { museCall.lastVoiceAt = Date.now(); museCall.speechStartedAt = Date.now(); museCall.turnTranscript = ""; museCall.latestTranscript = ""; museStopPlayback(); if (!museCall.delegating) museCallSetState("hearing you…"); } }
+    else if (typ === "input_audio_buffer.speech_started") { if (museEchoGateActive()) log("SYS", "🔇 speech_started during reply = echo, ignored (playback continues; rear AI button asks before ending)."); else { museCall.lastVoiceAt = Date.now(); museCall.speechStartedAt = Date.now(); museCall.turnTranscript = ""; museCall.latestTranscript = ""; museStopPlayback(); if (!museCall.delegating) museCallSetState("hearing you…"); } }
     else if (typ === "conversation.item.input_audio_transcription.delta" && m.delta) { museCall.turnTranscript += m.delta; museCall.latestTranscript = museCall.turnTranscript; }
-    else if (typ === "conversation.item.input_audio_transcription.completed" && m.transcript) { museCall.latestTranscript = m.transcript; museCall.turnTranscript = m.transcript; museCall.finalTranscriptAt = Date.now(); museCall.history.push({ who: "Angel", text: m.transcript }); if (museCall.history.length > 12) museCall.history.shift(); bubble("angel", m.transcript); }
+    else if (typ === "conversation.item.input_audio_transcription.completed" && m.transcript) { museCall.latestTranscript = m.transcript; museCall.turnTranscript = m.transcript; museCall.finalTranscriptAt = Date.now(); museCall.history.push({ who: "Angel", text: m.transcript }); if (museCall.history.length > 12) museCall.history.shift(); bubble("angel", m.transcript); museConfirmHangupAnswer(m.transcript); }
     else if (typ === "response.output_audio_transcript.done" && m.transcript) { museCall.history.push({ who: "Maria", text: m.transcript }); if (museCall.history.length > 12) museCall.history.shift(); bubble("maria", m.transcript); }
-    else if (typ === "conversation.delegation.created") museDelegate(m.delegation_id || msg.delegation_id || "");
+    else if (typ === "conversation.delegation.created") { if (museCall.confirmHangupAt) log("SYS", "📞 delegation suppressed during hangup confirmation."); else museDelegate(m.delegation_id || msg.delegation_id || ""); }
     else if (typ === "error") museCallSetState("⚠️ voice error: " + ((m.error && (m.error.code + " " + m.error.message)) || m.message || JSON.stringify(m).slice(0, 200)));
   };
   ws.onclose = function(ev){
