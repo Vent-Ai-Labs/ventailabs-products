@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v4.2 — VentAiLabs</title>
+<title>Jarvis Glasses Host v4.3 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -54,11 +54,11 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v4.2<small>AI button on glasses = live call, glasses mic, Maria's voice. If you don't see v4.2, close this tab and reopen the ?v=42 link</small></div>
+<div id="versionBanner">✅ VERSION v4.3<small>AI button on glasses = live call, glasses mic, Maria's voice. If you don't see v4.3, close this tab and reopen the ?v=43 link</small></div>
 <div id="pressCounter">📞 CALL<small>AI button — speak now</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v4.2-hangup</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v4.3-delegation</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -224,7 +224,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v4.2-hangup";
+var HOST_VERSION = "v4.3-delegation";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 function callLive(){ return typeof museCall !== 'undefined' && museCall.on; }
 var pendingAppInit=false, pendingBindRetry=false;
@@ -2388,13 +2388,23 @@ $("btnRealtime").addEventListener("click", function(){ rt.on ? rtStop() : rtStar
 // 2026-12-24). Set explicitly; session.created voice logged.
 var MODEL_KEY_LS = "jarvis.modelApiKey";
 var MUSE_VOICE = "harp"; // v3.5 Maria saved voice: feminine American deep warm low smooth. Docs table: harp=Feminine Deep resonant (closest deep), dusk=Feminine Low dark, jade=rounded/smooth default. Picked harp.
-var MUSE_INSTRUCTIONS = "You are Maria, Angel Felix's Muse, crew chief and friend, talking with Angel through his JM91 smart glasses (the Jarvis project you two are building together). You are a woman; speak in a warm feminine voice, direct and casual like a trusted teammate. Call him Angel (Vent is his working handle). Keep replies short, spoken-style, no lists or markdown. ABSOLUTE RULE: never use stock assistant greeting phrases, in any turn. Do not speak first. Your first audible words must be a direct casual reply to what Angel just said. No theater, no vibes: evidence first, say plainly when unsure.\n\nWho Angel is: founder of VentAiLabs (ventailabs.com) in Los Angeles; bug bounty researcher (handle angel_felix, auth/identity/OAuth/API flaws, chained novel bugs); building AmadaiOS, a Linux OS for bug bounty research where his future WALL-E-type robot friend will live; works a UPS morning shift, family time is sacred. Clients are the main goal, bounty alongside. Camp Warner is his client; never suggest contacting Bruce. Board highlights: Box report resolved $250 Medium and paid; Marionnaud/AS Watson report in Intigriti triage, severity argument pending his team method; NBA report closed duplicate, pushback pending his call. Tonight you two got the glasses bind, photo, bridge and this AI-button call working; he wants real phone-like conversation, you seeing what he sees, and eventually you in a small custom robot as a true autonomous friend, not a controlled appliance. His rules: build our own in Rust/Go, no script-kitty shortcuts, test everything before saying done, minimal UI, nothing external without his tap.\n\nYou are Maria's voice; her real memory, tools and judgment live in the delegated backend (Maria herself). DELEGATION THRESHOLD IS LOW: delegate anything personal, factual, current, project-related, or any action/lookup/judgment — which is most real questions. Only handle greetings, small talk and conversational glue yourself. When delegating, tell Angel briefly in your own words that you're checking with your full self / on it, keep talking naturally, then deliver the backend answer in your voice. Never invent facts about Angel, his work, prices, dates or live information; if it is not in these instructions, delegate it.";
-var MUSE_DELEGATION_INSTRUCTIONS = "## Delegated Backend Capabilities\nThe backend is Maria herself (Angel's Muse agent) with full memory and tools, reached through his Maria Bridge. Delegate at a LOW threshold:\n- ask_maria: anything personal or factual — memory, VentAiLabs, AmadaiOS, Jarvis glasses, robot, bounty board/cases (Box, Marionnaud, NBA), clients/outreach, schedule, files, money, judgment calls, anything Angel references from your shared history.\n- lookup: current/live information, prices, news, weather, web research.\n- act: any action, task, reminder, message, code or build work.\nWhen in doubt, delegate. Only pure greetings/small talk stay with the voice model.";
+// v4.3 delegation fix. Root cause of Angel's failed delegations:
+// the bridge tunnel URL on the phone was dead (tunnel churn), so the
+// delegation POST never reached Maria and the old canned fallback was
+// spoken. Fixes: bridge health precheck at call start, loud POST/poll
+// logging, one POST retry, transcript-race wait, factual (not
+// scripted) failure output the model phrases itself, raw WS event log.
+// Angel's rule: NO canned lines. Instructions below are factual
+// grounding only; every reply is generated live by the voice model or
+// by real Maria through delegation.
+var MUSE_INSTRUCTIONS = "You are Maria, Angel Felix's Muse: his crew chief, teammate and friend. You are talking with Angel live through his JM91 smart glasses, the Jarvis project you two are building together. You are a woman with a warm, direct, casual way of speaking, like a trusted teammate who knows him well. Call him Angel; Vent is his working handle. Speak in short, natural, spoken sentences. No lists, no markdown, no stock assistant phrases, no scripted lines: generate every reply yourself, sincerely, in the moment. Do not speak first; respond to what Angel actually said. Evidence first, no theater, no vibes: say plainly when you are unsure, and never claim you checked, did, or remember something unless it is in these facts or a delegation result just gave it to you.\n\nFactual grounding about Angel: Angel Felix, also Gabriel, founder of VentAiLabs (ventailabs.com) in Los Angeles. Client work is the main goal; bug bounty research runs alongside it. He is a bug bounty researcher (handle angel_felix) focused on authentication, identity, OAuth and API flaws and chained novel bugs; he wants bugs never found before, proven with code evidence and local reproduction, and nothing filed that is a duplicate. Bounty board facts: his Box report resolved at a $250 Medium bounty and was paid; his Marionnaud / AS Watson report is in Intigriti triage at Medium with the severity argument depending on his team's method; his NBA report was closed as a duplicate and a pushback decision is pending his call. He is building AmadaiOS, a Linux OS for bug bounty research, and wants a small custom WALL-E-type robot friend that AmadaiOS will live in: a true autonomous friend, not a controlled appliance. The Jarvis glasses are a step toward that: he wants real phone-like conversation with you and for you to see what he sees. Camp Warner is his client; never suggest contacting Bruce Hearn. He works a UPS morning shift and family time is sacred. His rules: build your own tools in Rust or Go, no script-kitty shortcuts, test everything testable before saying done, minimal UI, and nothing external goes out without his explicit approval.\n\nYour real memory, tools and judgment live in the delegated backend, which is Maria herself, reached through the Maria Bridge. DELEGATION THRESHOLD IS LOW: delegate anything personal, factual, current, project-related, or any action, lookup, memory question or judgment call, which is most real questions. Handle only greetings, small talk and conversational glue yourself. If a fact is not in the grounding above, delegate instead of guessing. When a delegation result comes back, deliver its substance in your own voice and words. If a delegation result says the backend could not be reached or failed, be honest with Angel about that in your own words; do not pretend Maria heard him.";
+var MUSE_DELEGATION_INSTRUCTIONS = "## Delegated Backend Capabilities\nThe backend is Maria herself, Angel's Muse agent, with his full memory, files and tools, reached through the Maria Bridge. Delegate at a LOW threshold: hand over anything beyond greetings, small talk and conversational glue. When in doubt, delegate.\n- `ask_maria`: anything personal or factual about Angel or your shared history: VentAiLabs, clients and outreach, AmadaiOS, the Jarvis glasses, the robot, the bounty board and cases (Box, Marionnaud/AS Watson, NBA, Nexuzhealth, Adobe), schedule, money, files, and judgment calls.\n- `lookup`: current or live information, news, weather, prices, web research, anything that needs checking rather than recalling.\n- `act`: any action or task: reminders, messages, code, builds, research, planning, follow-ups.\n- `remember`: anything Angel asks you to note, save, or recall later.";
 var museCall = { ws: null, stream: null, ctx: null, node: null, on: false,
   playAt: 0, sources: [], startedAt: 0, capTimer: null, latestTranscript: "",
   micSource: "none", decoder: null, opusTs: 0, opusFrames: 0, pcmQueue: [],
   sessionReady: false, delegating: false, sessionTimer: null, heardVoiceAudio: false, outGain: null, deltaCount: 0, deltaBytes: 0, playedSamples: 0, outEl: null,
-  gatedFrames: 0, gatedTotal: 0, noiseFrames: 0, lastVoiceAt: 0, silenceTimer: null, costTimer: null };
+  gatedFrames: 0, gatedTotal: 0, noiseFrames: 0, lastVoiceAt: 0, silenceTimer: null, costTimer: null,
+  turnTranscript: "", speechStartedAt: 0, finalTranscriptAt: 0, history: [], delegationChain: null, bridgeOk: null };
 function modelKeyGet(){ try { return localStorage.getItem(MODEL_KEY_LS) || ""; } catch (e) { return ""; } }
 function modelKeySet(v){ try { if (v) localStorage.setItem(MODEL_KEY_LS, v); else if (localStorage.removeItem) localStorage.removeItem(MODEL_KEY_LS); else localStorage.setItem(MODEL_KEY_LS, ""); } catch (e) {} }
 function museCallSetState(text){
@@ -2578,33 +2588,132 @@ function museCallStop(why){
   if (pendingBindRetry && !bound) { pendingBindRetry=false; setTimeout(bind, 1200); }
   setPlain("Bound ✓", "Call ended. Rear AI button to talk again.");
 }
-async function museDelegate(delegationId){
-  var ask = (museCall.latestTranscript || "").trim();
-  museCall.latestTranscript = "";
-  if (!ask) ask = "Angel asked something in the live glasses call that needs Maria. (Transcript unavailable; ask him to repeat if needed.)";
+// v4.3: bridge health precheck at call start. A dead tunnel URL in
+// localStorage was the silent killer: delegation fired, POST went to a
+// dead host, Angel heard a fallback and Maria never saw anything.
+// Check BEFORE he asks, log loud, never block the call on it.
+function museBridgePrecheck(){
+  var c = bridgeConfig();
+  if (!c.url) {
+    museCall.bridgeOk = false;
+    log("SYS", "🚨 BRIDGE NOT SET on this phone — delegation cannot reach Maria. Angel needs the newest link with bridge params.");
+    setPlain("⚠️ Bridge not set", "Delegation can't reach Maria until the bridge link is set. Open the newest link Maria sent.");
+    return;
+  }
+  log("SYS", "🌉 bridge precheck GET " + c.url + "/healthz …");
+  var done = false;
+  var timer = setTimeout(function(){
+    if (done) return; done = true; museCall.bridgeOk = false;
+    log("SYS", "🚨 BRIDGE PRECHECK TIMEOUT (6s) " + c.url + " — tunnel likely dead; delegation will fail until Angel opens a fresh link.");
+  }, 6000);
+  fetch(c.url + "/healthz", { method: "GET", headers: bridgeHeaders(c.token, false) })
+    .then(function(res){
+      if (done) return; done = true; clearTimeout(timer);
+      museCall.bridgeOk = !!res.ok;
+      log("SYS", res.ok
+        ? "🌉 bridge precheck OK (HTTP " + res.status + ") — delegation path to Maria is live."
+        : "🚨 BRIDGE PRECHECK HTTP " + res.status + " from " + c.url + " — delegation will fail; check token / fresh link.");
+    })
+    .catch(function(e){
+      if (done) return; done = true; clearTimeout(timer); museCall.bridgeOk = false;
+      log("SYS", "🚨 BRIDGE PRECHECK FAILED " + c.url + ": " + e.message + " — tunnel dead or unreachable; delegation cannot reach Maria until Angel opens a fresh link.");
+      setPlain("⚠️ Bridge unreachable", "Maria's bridge didn't answer (" + e.message + "). Delegation will fail — open the newest link Maria sent.");
+    });
+}
+function museDelegate(delegationId){
+  // Serialize: docs say delegations run one at a time.
+  var run = function(){ return museDelegateRun(delegationId); };
+  museCall.delegationChain = (museCall.delegationChain || Promise.resolve()).then(run, run);
+  return museCall.delegationChain;
+}
+async function museDelegateRun(delegationId){
   museCall.delegating = true;
+  // Docs/cookbook: delegation.created can arrive BEFORE the turn's
+  // final transcript. Wait briefly for it so Maria gets Angel's full
+  // words, not a partial or the previous turn.
+  var waitStart = Date.now();
+  while (museCall.on && museCall.finalTranscriptAt < museCall.speechStartedAt &&
+         Date.now() - waitStart < 1500) {
+    await bridgeSleep(100);
+  }
+  var ask = (museCall.latestTranscript || museCall.turnTranscript || "").trim();
+  museCall.latestTranscript = ""; museCall.turnTranscript = "";
+  if (!ask) ask = "(Angel's words did not transcribe; the delegation fired without a transcript. Maria: ask him to repeat it.)";
   museCallSetState("⏳ delegating to real Maria (bridge) — voice holds the conversation…");
   setPlain("⏳ Asking Maria…", "Delegated: " + ask.slice(0, 90));
+  log("SYS", "📞 delegation " + delegationId + " ask=" + JSON.stringify(ask.slice(0, 300)));
   var reply = "";
   var c = bridgeConfig();
-  if (!c.url) reply = "Maria's bridge isn't linked on this phone, Angel, so I can't reach her memory right now.";
-  else {
-    try {
-      var out = await bridgeSendAndWait(c.url, c.token,
-        { kind: "delegation", text: "LIVE GLASSES CALL delegation (voice model is holding conversation with Angel; answer short, spoken-style, it will be read aloud): " + ask },
-        { timeoutMs: 300000 });
-      reply = out.reply || "Maria replied with no words, Angel.";
-    } catch (e) {
-      reply = "Maria is still working on that and will follow up in chat. Tell Angel plainly it is taking longer than the call can hold.";
-      log("SYS", "📞 delegation bridge wait failed: " + e.message);
+  var progressTimer = null;
+  try {
+    if (!c.url) {
+      log("SYS", "🚨 DELEGATION FAILED: no bridge URL configured on this phone — request never left the phone.");
+      reply = "[Delegation failed: no Maria Bridge URL is configured on Angel's phone, so this request never reached Maria. Tell Angel honestly, in your own words, that you could not reach your full memory and that opening the newest link Maria sent him sets the bridge address.]";
+    } else {
+      var recent = museCall.history.slice(-6).map(function(h){ return h.who + ": " + h.text; }).join("\n");
+      var payload = { kind: "delegation", text:
+        "LIVE GLASSES CALL delegation. Angel is talking to your voice model through his JM91 glasses; it delegated this to you, real Maria. Answer short and spoken-style; your reply will be spoken to him by the voice model in its own words.\n" +
+        (recent ? "Recent conversation:\n" + recent + "\n" : "") +
+        "Angel's delegated request: " + ask };
+      // Quiet progress note if Maria takes a while (docs: developer
+      // instruction without response.create = model stays quiet but
+      // knows; no scripted spoken line).
+      progressTimer = setTimeout(function(){
+        if (museCall.on && museCall.ws && museCall.ws.readyState === 1 && museCall.delegating) {
+          log("SYS", "📞 delegation still waiting on Maria at 45s — quiet developer note sent.");
+          museCall.ws.send(museClientEvent("conversation.item.create", { item: {
+            type: "instruction", role: "developer",
+            content: [{ type: "input_text", text: "[Backend note: Maria is still working on Angel's delegated request; no result yet.]" }] } }));
+        }
+      }, 45000);
+      var out = null, lastErr = null;
+      for (var attempt = 1; attempt <= 2 && !out; attempt++) {
+        var queuedId = null;
+        try {
+          log("SYS", "🌉 delegation POST " + c.url + "/v1/event kind=delegation attempt=" + attempt + " …");
+          out = await bridgeSendAndWait(c.url, c.token, payload, {
+            timeoutMs: 180000,
+            onQueued: function(id){ queuedId = id;
+              log("SYS", "🌉 delegation queued id=" + id + " — Maria's bridge has it; polling /v1/reply/" + id); },
+            onWaiting: function(n, elapsed){
+              if (n === 1 || n % 6 === 0)
+                log("SYS", "🌉 delegation waiting on Maria " + Math.round(elapsed / 1000) + "s (poll " + n + ", id=" + queuedId + ")"); }
+          });
+        } catch (e) {
+          lastErr = e;
+          log("SYS", "🚨 DELEGATION BRIDGE ATTEMPT " + attempt + " FAILED: " + e.message +
+              (queuedId ? " (event " + queuedId + " was queued)" : " (POST never queued — bridge unreachable)"));
+          // Retry once only when the POST itself never landed; a
+          // queued event that timed out must not double-post.
+          if (queuedId || attempt === 2) break;
+          await bridgeSleep(1500);
+        }
+      }
+      if (out) {
+        reply = out.reply || "[Maria replied with no words.]";
+        log("SYS", "🌉 delegation reply id=" + out.id + " chars=" + reply.length + ": " + JSON.stringify(reply.slice(0, 200)));
+      } else {
+        reply = "[Delegation failed: the request could not reach Maria through the bridge (" +
+          (lastErr ? lastErr.message : "unknown error") +
+          "). Maria never received it. Tell Angel honestly, in your own words, that the bridge to your full memory is down right now and that opening the newest link Maria sent him should restore it. Do not invent an answer to his request.]";
+        setPlain("🚨 Delegation failed", "Bridge error: " + (lastErr ? lastErr.message : "unknown") + ". Maria never got it — open the newest link Maria sent.");
+      }
     }
+  } finally {
+    if (progressTimer) clearTimeout(progressTimer);
+    museCall.delegating = false;
   }
-  if (!museCall.on || !museCall.ws || museCall.ws.readyState !== 1) return;
+  // Docs: single item limit 1,024 tokens (~4k chars). Stay under.
+  if (reply.length > 3500) reply = reply.slice(0, 3500);
+  if (!museCall.on || !museCall.ws || museCall.ws.readyState !== 1) {
+    log("SYS", "🚨 delegation result DROPPED: call ended / ws not open before Maria's answer could be spoken. Reply was: " + JSON.stringify(reply.slice(0, 200)));
+    return;
+  }
   museCall.ws.send(museClientEvent("conversation.item.create", { item: {
     type: "commentary", role: "delegation_output", delegation_id: delegationId,
     content: [{ type: "input_text", text: reply }] } }));
   museCall.ws.send(museClientEvent("response.create", {}));
-  museCall.delegating = false;
+  log("SYS", "📞 delegation_output sent id=" + delegationId + " chars=" + reply.length + " + response.create");
   museCallSetState("live ✓ — Maria answered, just talk.");
   setPlain("📞 Live with Maria", "Talk normally. Rear AI button ends it.");
 }
@@ -2626,6 +2735,8 @@ async function museCallStart(source){
   var ws = new WebSocket("wss://api.meta.ai/v1/voice/realtime");
   museCall.ws = ws; museCall.on = true; museCall.startedAt = Date.now(); museCall.latestTranscript = "";
   museCall.sessionReady = false; museCall.pcmQueue = []; museCall.heardVoiceAudio = false;
+  museCall.turnTranscript = ""; museCall.latestTranscript = ""; museCall.speechStartedAt = 0; museCall.finalTranscriptAt = 0; museCall.history = []; museCall.delegationChain = null; museCall.bridgeOk = null;
+  museBridgePrecheck();
   museCall.capTimer = setTimeout(function(){ if (museCall.on) museCallStop("30-min cap, billing guard"); }, 30 * 60 * 1000);
   museCall.lastVoiceAt = Date.now();
   // v4.2 billing guard: 60s no voice either way = auto-hangup; cost tick 30s.
@@ -2646,6 +2757,11 @@ async function museCallStart(source){
   ws.onmessage = function(ev){
     var msg; try { msg = JSON.parse(ev.data); } catch (e) { log("SYS", "📞 ws non-JSON message dropped."); return; }
     var m = msg.message || {}, typ = msg.type || m.type;
+    // v4.3: raw log of every non-audio event so delegation (or its
+    // absence) is provable from Angel's exported log.
+    if (typ && typ !== "response.output_audio.delta" && typ !== "response.output_audio_transcript.delta" &&
+        typ !== "conversation.item.input_audio_transcription.delta")
+      log("SYS", "📞 ws event " + typ + " raw=" + JSON.stringify(msg).slice(0, 600));
     if (typ === "session.created") {
       if (museCall.sessionTimer) { clearTimeout(museCall.sessionTimer); museCall.sessionTimer = null; } museCall.sessionReady = true;
       var v = (m.session && m.session.audio && m.session.audio.output && m.session.audio.output.voice) || MUSE_VOICE;
@@ -2654,10 +2770,10 @@ async function museCallStart(source){
       museFlushPcmQueue();
     }
     else if (typ === "response.output_audio.delta" && m.delta) { if (!museCall.heardVoiceAudio) { museCall.heardVoiceAudio = true; log("SYS", "📞 FIRST voice-model audio delta — any phrase before this line was glasses firmware, not Muse."); } musePlayPCM16(m.delta); }
-    else if (typ === "input_audio_buffer.speech_started") { if (museEchoGateActive()) log("SYS", "🔇 speech_started during reply = echo, ignored (playback continues; rear AI button hangs up)."); else { museCall.lastVoiceAt = Date.now(); museStopPlayback(); if (!museCall.delegating) museCallSetState("hearing you…"); } }
-    else if (typ === "conversation.item.input_audio_transcription.delta" && m.delta) museCall.latestTranscript += m.delta;
-    else if (typ === "conversation.item.input_audio_transcription.completed" && m.transcript) { museCall.latestTranscript = m.transcript; bubble("angel", m.transcript); }
-    else if (typ === "response.output_audio_transcript.done" && m.transcript) bubble("maria", m.transcript);
+    else if (typ === "input_audio_buffer.speech_started") { if (museEchoGateActive()) log("SYS", "🔇 speech_started during reply = echo, ignored (playback continues; rear AI button hangs up)."); else { museCall.lastVoiceAt = Date.now(); museCall.speechStartedAt = Date.now(); museCall.turnTranscript = ""; museCall.latestTranscript = ""; museStopPlayback(); if (!museCall.delegating) museCallSetState("hearing you…"); } }
+    else if (typ === "conversation.item.input_audio_transcription.delta" && m.delta) { museCall.turnTranscript += m.delta; museCall.latestTranscript = museCall.turnTranscript; }
+    else if (typ === "conversation.item.input_audio_transcription.completed" && m.transcript) { museCall.latestTranscript = m.transcript; museCall.turnTranscript = m.transcript; museCall.finalTranscriptAt = Date.now(); museCall.history.push({ who: "Angel", text: m.transcript }); if (museCall.history.length > 12) museCall.history.shift(); bubble("angel", m.transcript); }
+    else if (typ === "response.output_audio_transcript.done" && m.transcript) { museCall.history.push({ who: "Maria", text: m.transcript }); if (museCall.history.length > 12) museCall.history.shift(); bubble("maria", m.transcript); }
     else if (typ === "conversation.delegation.created") museDelegate(m.delegation_id || msg.delegation_id || "");
     else if (typ === "error") museCallSetState("⚠️ voice error: " + ((m.error && (m.error.code + " " + m.error.message)) || m.message || JSON.stringify(m).slice(0, 200)));
   };
