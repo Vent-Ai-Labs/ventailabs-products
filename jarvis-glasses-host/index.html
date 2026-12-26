@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v3.9 — VentAiLabs</title>
+<title>Jarvis Glasses Host v4.0 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -54,11 +54,11 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v3.9<small>AI button on glasses = live call, glasses mic, Maria's voice. If you don't see v3.9, close this tab and reopen the ?v=39 link</small></div>
+<div id="versionBanner">✅ VERSION v4.0<small>AI button on glasses = live call, glasses mic, Maria's voice. If you don't see v3.9, close this tab and reopen the ?v=40 link</small></div>
 <div id="pressCounter">📞 CALL<small>AI button — speak now</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v3.9-a4restore</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v4.0-audioout</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -224,7 +224,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v3.9-a4restore";
+var HOST_VERSION = "v4.0-audioout";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 function callLive(){ return typeof museCall !== 'undefined' && museCall.on; }
 var pendingAppInit=false, pendingBindRetry=false;
@@ -635,7 +635,7 @@ async function handleFileFrame(b){
       // Muse voice). Phone mic is fallback only.
       if (typeof museCall !== "undefined" && museCall.on && museCall.micSource === "glasses") museFeedGlassesOpus(b.slice(8));
     }
-    if (aiStream.packets === 1) { log("SYS", "🎙 A4 Opus flowing (first packet, payload " + (b.length - 8) + "B) — glasses mic is streaming to OUR host."); setAudioSessionType("play-and-record"); if (rxA) writePriority(rxA, parseHex("EA0004003C0501"), "TX").catch(function(){}); }
+    if (aiStream.packets === 1) { log("SYS", "🎙 A4 Opus flowing (first packet, payload " + (b.length - 8) + "B) — glasses mic is streaming to OUR host."); log("SYS","🔊 audio route: staying playback (A2DP to JM91); glasses mic is BLE, no capture category."); if (rxA) writePriority(rxA, parseHex("EA0004003C0501"), "TX").catch(function(){}); }
     if (aiStream.packets % 50 === 0) log("SYS", "🎙 A4 count=" + aiStream.packets);
     if (false) log("SYS", "🎙 A4 Opus flowing (first packet, payload " + (b.length - 8) + "B) — glasses mic is streaming to OUR host.");
     armAiStreamEos();
@@ -2140,7 +2140,8 @@ function unlockAudio(){
   // Any tap: (re)unlock + resume audio sessions (iOS suspends them freely).
   startAudioKeepalive();
   if (audioKeepCtx && audioKeepCtx.resume) audioKeepCtx.resume();
-  if (sharedAudioCtx && sharedAudioCtx.resume) sharedAudioCtx.resume();
+  if (!sharedAudioCtx) { try { var AC0 = window.AudioContext || window.webkitAudioContext; if (AC0) sharedAudioCtx = new AC0(); } catch(e){} }
+  if (sharedAudioCtx && sharedAudioCtx.resume) sharedAudioCtx.resume().then(function(){ log("SYS","🔊 shared AudioContext "+sharedAudioCtx.state+" rate="+sharedAudioCtx.sampleRate+" (unlocked in tap, reused for call reply)."); }).catch(function(e){ log("SYS","🔊 shared AudioContext resume failed: "+e.message); });
   if (audioUnlocked) return;
   audioUnlocked = true;
   try {
@@ -2384,7 +2385,7 @@ var MUSE_DELEGATION_INSTRUCTIONS = "## Delegated Backend Capabilities\nThe backe
 var museCall = { ws: null, stream: null, ctx: null, node: null, on: false,
   playAt: 0, sources: [], startedAt: 0, capTimer: null, latestTranscript: "",
   micSource: "none", decoder: null, opusTs: 0, opusFrames: 0, pcmQueue: [],
-  sessionReady: false, delegating: false, sessionTimer: null, heardVoiceAudio: false };
+  sessionReady: false, delegating: false, sessionTimer: null, heardVoiceAudio: false, outGain: null, deltaCount: 0, deltaBytes: 0, playedSamples: 0, outEl: null };
 function modelKeyGet(){ try { return localStorage.getItem(MODEL_KEY_LS) || ""; } catch (e) { return ""; } }
 function modelKeySet(v){ try { if (v) localStorage.setItem(MODEL_KEY_LS, v); else if (localStorage.removeItem) localStorage.removeItem(MODEL_KEY_LS); else localStorage.setItem(MODEL_KEY_LS, ""); } catch (e) {} }
 function museCallSetState(text){
@@ -2484,19 +2485,36 @@ async function museStartPhoneMic(){
   museCall.node.connect(museCall.ctx.destination);
   log("SYS", "📞 mic source: PHONE mic (fallback).");
 }
+function museEnsureOutCtx(){
+  // v4.0: ONE context, created/resumed in Angel's Connect tap.
+  // v3.9 created a fresh ctx on BLE button event (no gesture) -> iOS
+  // likely left it suspended; deltas scheduled into silence.
+  if (!museCall.ctx || museCall.ctx.state === "closed") museCall.ctx = sharedAudioCtx || audioKeepCtx || new (window.AudioContext || window.webkitAudioContext)();
+  if (!museCall.outGain || museCall.outGain.context !== museCall.ctx) {
+    var comp = museCall.ctx.createDynamicsCompressor ? museCall.ctx.createDynamicsCompressor() : null;
+    museCall.outGain = museCall.ctx.createGain(); museCall.outGain.gain.value = 2.2; // reply gain, compressor guards clipping
+    if (comp) { museCall.outGain.connect(comp); comp.connect(museCall.ctx.destination); }
+    else museCall.outGain.connect(museCall.ctx.destination);
+  }
+  if (museCall.ctx.state !== "running" && museCall.ctx.resume) museCall.ctx.resume().then(function(){ log("SYS","🔊 call AudioContext resume -> "+museCall.ctx.state+" rate="+museCall.ctx.sampleRate); }).catch(function(e){ log("SYS","🔊 call AudioContext resume FAILED: "+e.message+" state="+museCall.ctx.state); });
+  return museCall.ctx;
+}
 function musePlayPCM16(b64){
+  museEnsureOutCtx();
   var bin = atob(b64), n = Math.floor(bin.length / 2);
-  var buf = museCall.ctx.createBuffer(1, n, 24000), ch = buf.getChannelData(0);
+  var buf = museCall.ctx.createBuffer(1, n, 24000), ch = buf.getChannelData(0), peak = 0;
   for (var i = 0; i < n; i++){
     var v = bin.charCodeAt(i * 2) | (bin.charCodeAt(i * 2 + 1) << 8);
     if (v >= 0x8000) v -= 0x10000;
-    ch[i] = v / 0x8000;
+    ch[i] = v / 0x8000; if (Math.abs(ch[i]) > peak) peak = Math.abs(ch[i]);
   }
   var src = museCall.ctx.createBufferSource();
-  src.buffer = buf; src.connect(museCall.ctx.destination);
-  var at = Math.max(museCall.ctx.currentTime + 0.02, museCall.playAt);
+  src.buffer = buf; src.connect(museCall.outGain);
+  var at = Math.max(museCall.ctx.currentTime + 0.03, museCall.playAt);
   src.start(at); museCall.playAt = at + buf.duration;
-  museCall.sources.push(src);
+  museCall.sources.push(src); museCall.deltaCount++; museCall.deltaBytes += bin.length; museCall.playedSamples += n;
+  if (museCall.deltaCount === 1 || museCall.deltaCount % 20 === 0)
+    log("SYS","🔊 delta #"+museCall.deltaCount+" bytes="+bin.length+" samples="+n+" peak="+peak.toFixed(3)+" ctx="+museCall.ctx.state+" rate="+museCall.ctx.sampleRate+" queued="+(museCall.playAt-museCall.ctx.currentTime).toFixed(2)+"s totalSamples="+museCall.playedSamples+" gain=2.2");
   src.onended = function(){ museCall.sources = museCall.sources.filter(function(s){ return s !== src; }); };
 }
 function museStopPlayback(){
@@ -2513,6 +2531,8 @@ function museCallStop(why){
   if (museCall.node) { try { museCall.node.disconnect(); } catch (e) {} museCall.node = null; }
   if (museCall.stream) { museCall.stream.getTracks().forEach(function(t){ t.stop(); }); museCall.stream = null; }
   if (museCall.ws) { var w = museCall.ws; museCall.ws = null; try { w.onclose = null; w.onerror = null; w.close(); } catch (e) {} }
+  log("SYS","🔊 call audio totals: deltas="+museCall.deltaCount+" bytes="+museCall.deltaBytes+" playedSamples="+museCall.playedSamples+" ("+(museCall.playedSamples/24000).toFixed(1)+"s scheduled)");
+  if (audioKeepCtx && audioKeepCtx.resume) audioKeepCtx.resume().catch(function(){});
   museCallSetState("off" + (why ? " (" + why + ")" : "") + ". Rear AI button starts again.");
   if (pendingAppInit) { pendingAppInit=false; setTimeout(postBindInit, 600); }
   if (pendingBindRetry && !bound) { pendingBindRetry=false; setTimeout(bind, 1200); }
@@ -2556,8 +2576,12 @@ async function museCallStart(source){
   // v3.9 H1: defer play-and-record until first A4 — v3.0 flowed
   // before it existed; HFP route may claim glasses mic. Phone-mic
   // fallback sets it itself.
-  museCall.ctx = museCall.ctx || new (window.AudioContext || window.webkitAudioContext)();
+  museEnsureOutCtx();
+  museCall.deltaCount = 0; museCall.deltaBytes = 0; museCall.playedSamples = 0; museCall.playAt = 0;
+  setAudioSessionType("playback"); // glasses mic=BLE; playback routes reply A2DP to JM91. Phone-mic fallback switches itself.
+  if (audioKeepCtx && audioKeepCtx !== museCall.ctx && audioKeepCtx.suspend) audioKeepCtx.suspend().then(function(){ log("SYS","🔊 silent keepalive ctx suspended during call (no route fight)."); }).catch(function(){});
   try { await museCall.ctx.resume(); } catch (e) {}
+  log("SYS","🔊 call audio out: ctx="+museCall.ctx.state+" rate="+museCall.ctx.sampleRate+" shared="+(museCall.ctx===sharedAudioCtx));
   museCallSetState("connecting direct to Muse voice (" + source + ", voice " + MUSE_VOICE + ")…");
   var ws = new WebSocket("wss://api.meta.ai/v1/voice/realtime");
   museCall.ws = ws; museCall.on = true; museCall.startedAt = Date.now(); museCall.latestTranscript = "";
