@@ -613,6 +613,8 @@ async function handleFileFrame(b){
     if (callLive()) { log("SYS", "🎙 glasses mic stream OPEN — speak now, Angel."); setPlain("🎙 Mic open — speak now", "Glasses mic is streaming into the call."); if (typeof museCallSetState==="function") museCallSetState("live ✓ mic OPEN — speak now, Angel."); }
     log("SYS", "🎙 A2 stream head type=" + aiStream.type + " packetSize=" + aiStream.packetSize + " sid=" + hex(aiStream.id) + " — ACK A3/01");
     await ackB(new Uint8Array([0xA3, aiStream.id[0], aiStream.id[1], aiStream.id[2], aiStream.id[3], 1]));
+    // v3.9 H2: VAD after ACK too (gate may need it in stream state)
+    if (rxA) writePriority(rxA, parseHex("EA0004003C0501"), "TX").catch(function(){});
     armAiStreamEos();
   } else if (b[0] === 0xA4 && b.length >= 8) {
     // A4 <streamId u32BE> <packetNo u16BE> <status> <payload>
@@ -633,7 +635,7 @@ async function handleFileFrame(b){
       // Muse voice). Phone mic is fallback only.
       if (typeof museCall !== "undefined" && museCall.on && museCall.micSource === "glasses") museFeedGlassesOpus(b.slice(8));
     }
-    if (aiStream.packets === 1) { log("SYS", "🎙 A4 Opus flowing (first packet, payload " + (b.length - 8) + "B) — glasses mic is streaming to OUR host."); if (rxA) writeChunked(rxA, parseHex("EA0004003C0501"), "TX").catch(function(){}); }
+    if (aiStream.packets === 1) { log("SYS", "🎙 A4 Opus flowing (first packet, payload " + (b.length - 8) + "B) — glasses mic is streaming to OUR host."); setAudioSessionType("play-and-record"); if (rxA) writePriority(rxA, parseHex("EA0004003C0501"), "TX").catch(function(){}); }
     if (aiStream.packets % 50 === 0) log("SYS", "🎙 A4 count=" + aiStream.packets);
     if (false) log("SYS", "🎙 A4 Opus flowing (first packet, payload " + (b.length - 8) + "B) — glasses mic is streaming to OUR host.");
     armAiStreamEos();
@@ -2551,8 +2553,9 @@ async function museCallStart(source){
   var key = modelKeyGet();
   if (!key) { museCallSetState("⚠️ paste your voice key above and tap Save key on phone first — then rear AI button."); setPlain("Voice key needed", "Paste key once, Save, then press rear AI button."); return; }
   if (typeof WebSocket === "undefined") { museCallSetState("⚠️ WebSocket missing in this browser"); return; }
-  // v3.1: play-and-record first, glasses Opus primary, phone mic fallback.
-  setAudioSessionType("play-and-record");
+  // v3.9 H1: defer play-and-record until first A4 — v3.0 flowed
+  // before it existed; HFP route may claim glasses mic. Phone-mic
+  // fallback sets it itself.
   museCall.ctx = museCall.ctx || new (window.AudioContext || window.webkitAudioContext)();
   try { await museCall.ctx.resume(); } catch (e) {}
   museCallSetState("connecting direct to Muse voice (" + source + ", voice " + MUSE_VOICE + ")…");
