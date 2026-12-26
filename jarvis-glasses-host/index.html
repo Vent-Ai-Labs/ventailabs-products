@@ -6,7 +6,7 @@
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
-<title>Jarvis Glasses Host v4.1 — VentAiLabs</title>
+<title>Jarvis Glasses Host v4.2 — VentAiLabs</title>
 <style>
   :root{--bg:#0a0a0f;--panel:#14141c;--panel2:#1c1c28;--text:#f2f0ea;--muted:#9a97a8;--accent:#8b5cf6;--accent2:#a78bfa;--ok:#34d399;--warn:#fbbf24;--bad:#f87171;--border:#2a2a3a}
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -54,11 +54,11 @@
 </style>
 </head>
 <body class="minimal">
-<div id="versionBanner">✅ VERSION v4.1<small>AI button on glasses = live call, glasses mic, Maria's voice. If you don't see v4.1, close this tab and reopen the ?v=41 link</small></div>
+<div id="versionBanner">✅ VERSION v4.2<small>AI button on glasses = live call, glasses mic, Maria's voice. If you don't see v4.2, close this tab and reopen the ?v=42 link</small></div>
 <div id="pressCounter">📞 CALL<small>AI button — speak now</small></div>
 <div id="updateBar">🔄 A newer version is live!<button id="btnUpdate">Tap to load the newest version</button></div>
 <h1>Talk to Maria</h1>
-<div class="sub">VentAiLabs · JM91 · <b>v4.1-echogate</b> · open in <b>Bluefy</b></div>
+<div class="sub">VentAiLabs · JM91 · <b>v4.2-hangup</b> · open in <b>Bluefy</b></div>
 
 <div id="noble">⚠️ Web Bluetooth isn't available in this browser. Open this exact page inside the <b>Bluefy</b> app on your iPhone, then tap Connect.</div>
 
@@ -224,7 +224,7 @@ var RX_B  = "6e400012-b5a3-f393-e0a9-e50e24dcca9e"; // write (media)
 var TX_B  = "6e400013-b5a3-f393-e0a9-e50e24dcca9e"; // notify (media)
 
 var device = null, rxA = null, rxB = null, logLines = [];
-var HOST_VERSION = "v4.1-echogate";
+var HOST_VERSION = "v4.2-hangup";
 var connectedAt = null, lastSeenAt = null, reconnectCount = 0;
 function callLive(){ return typeof museCall !== 'undefined' && museCall.on; }
 var pendingAppInit=false, pendingBindRetry=false;
@@ -981,10 +981,13 @@ function parseFrame(channel, b){
         bubble("maria", "I'm here, Angel. Speak — your glasses mic is live.");
         noteAiButton(b);
       } else {
+        // v4.2: press during live session may arrive as close frame —
+        // that IS Angel's hangup press, not just a log line.
         log("SYS", "AI button close (0x3C/01/00) — session ended by glasses.");
         aiStream.active = false;
         if (aiStream.eosTimer) clearTimeout(aiStream.eosTimer);
-        setPlain("Bound ✓", "AI session closed. Press AI button to call again.");
+        if (typeof museCall !== "undefined" && museCall.on) { log("SYS", "📞 AI BUTTON hangup (close frame) — closing call now."); museCallStop("ai-button hangup"); }
+        else setPlain("Bound ✓", "AI session closed. Press AI button to call again.");
       }
     }
     if (ecmd === 0x3C && b[5] === 9) log("SYS", "0x3C/09 deep-think toggle=" + (b[6] || 0));
@@ -1361,15 +1364,9 @@ function noteAiButton(raw){
   // v2.9: AI button starts the live Muse Realtime Voice call (phone
   // mic -> bridge relay -> muse-realtime-voice-1.0, delegation to Maria).
   if (typeof museCallStart === "function") {
-    // v4.1: button = barge-in while a reply plays (echo gate blocks
-    // voice barge-in); no reply playing = hangup, as Angel set it.
-    if (museCall.on && typeof museEchoGateActive === "function" && museEchoGateActive()) {
-      museStopPlayback(); museCall.gatedFrames = 0;
-      log("SYS", "📞 AI BUTTON barge-in — reply stopped, echo gate open, call stays live. Speak, Angel.");
-      museCallSetState("live ✓ — barged in, hearing you. Rear AI button hangs up.");
-      setPlain("📞 Live with Maria", "Reply cut. Talk normally. Rear AI button ends it.");
-    }
-    else if (museCall.on) museCallStop("ai-button hangup");
+    // v4.2: rear AI press while call live ALWAYS hangs up immediately.
+    // v4.1 barge-in ate Angel's stop press while a reply played.
+    if (museCall.on) { log("SYS", "📞 AI BUTTON hangup — closing call now."); museCallStop("ai-button hangup"); }
     else museCallStart("ai-button");
   }
 }
@@ -2397,7 +2394,7 @@ var museCall = { ws: null, stream: null, ctx: null, node: null, on: false,
   playAt: 0, sources: [], startedAt: 0, capTimer: null, latestTranscript: "",
   micSource: "none", decoder: null, opusTs: 0, opusFrames: 0, pcmQueue: [],
   sessionReady: false, delegating: false, sessionTimer: null, heardVoiceAudio: false, outGain: null, deltaCount: 0, deltaBytes: 0, playedSamples: 0, outEl: null,
-  gatedFrames: 0, gatedTotal: 0, noiseFrames: 0 };
+  gatedFrames: 0, gatedTotal: 0, noiseFrames: 0, lastVoiceAt: 0, silenceTimer: null, costTimer: null };
 function modelKeyGet(){ try { return localStorage.getItem(MODEL_KEY_LS) || ""; } catch (e) { return ""; } }
 function modelKeySet(v){ try { if (v) localStorage.setItem(MODEL_KEY_LS, v); else if (localStorage.removeItem) localStorage.removeItem(MODEL_KEY_LS); else localStorage.setItem(MODEL_KEY_LS, ""); } catch (e) {} }
 function museCallSetState(text){
@@ -2446,6 +2443,7 @@ function museAppendPCM24(float32){
     if (museCall.gatedFrames) { log("SYS", "🎙 echo gate open — mic live again (silenced " + museCall.gatedFrames + " frames that reply)."); museCall.gatedFrames = 0; }
     var ss = 0; for (var i = 0; i < float32.length; i++) ss += float32[i] * float32[i];
     var rms = float32.length ? Math.sqrt(ss / float32.length) : 0;
+    if (rms >= MUSE_MIC_RMS_MIN) museCall.lastVoiceAt = Date.now();
     if (rms < MUSE_MIC_RMS_MIN) {
       museCall.noiseFrames++;
       if (museCall.noiseFrames % 250 === 0) log("SYS", "🔇 local VAD: " + museCall.noiseFrames + " sub-threshold mic frames silenced (rms<" + MUSE_MIC_RMS_MIN + ")");
@@ -2550,7 +2548,7 @@ function musePlayPCM16(b64){
   src.buffer = buf; src.connect(museCall.outGain);
   var at = Math.max(museCall.ctx.currentTime + 0.03, museCall.playAt);
   src.start(at); museCall.playAt = at + buf.duration;
-  museCall.sources.push(src); museCall.deltaCount++; museCall.deltaBytes += bin.length; museCall.playedSamples += n;
+  museCall.sources.push(src); museCall.deltaCount++; museCall.deltaBytes += bin.length; museCall.playedSamples += n; museCall.lastVoiceAt = Date.now();
   if (museCall.deltaCount === 1 || museCall.deltaCount % 20 === 0)
     log("SYS","🔊 delta #"+museCall.deltaCount+" bytes="+bin.length+" samples="+n+" peak="+peak.toFixed(3)+" ctx="+museCall.ctx.state+" rate="+museCall.ctx.sampleRate+" queued="+(museCall.playAt-museCall.ctx.currentTime).toFixed(2)+"s totalSamples="+museCall.playedSamples+" gain=2.2");
   src.onended = function(){ museCall.sources = museCall.sources.filter(function(s){ return s !== src; }); };
@@ -2560,7 +2558,11 @@ function museStopPlayback(){
   museCall.sources = []; museCall.playAt = 0;
 }
 function museCallStop(why){
+  var wasOn = museCall.on, elapsedS = museCall.startedAt ? (Date.now() - museCall.startedAt) / 1000 : 0;
   museCall.on = false; museStopPlayback();
+  if (museCall.silenceTimer) { clearInterval(museCall.silenceTimer); museCall.silenceTimer = null; }
+  if (museCall.costTimer) { clearInterval(museCall.costTimer); museCall.costTimer = null; }
+  if (wasOn) log("SYS", "📞 call ended (" + (why || "hangup") + ") after " + elapsedS.toFixed(0) + "s ≈ " + (elapsedS / 60 * 2).toFixed(1) + "¢ at $0.02/min. WS closing, audio+mic stopped.");
   museCall.sessionReady = false; museCall.delegating = false; museCall.pcmQueue = [];
   if (museCall.decoder) { try { museCall.decoder.close(); } catch (e) {} museCall.decoder = null; }
   museCall.micSource = "none";
@@ -2625,6 +2627,17 @@ async function museCallStart(source){
   museCall.ws = ws; museCall.on = true; museCall.startedAt = Date.now(); museCall.latestTranscript = "";
   museCall.sessionReady = false; museCall.pcmQueue = []; museCall.heardVoiceAudio = false;
   museCall.capTimer = setTimeout(function(){ if (museCall.on) museCallStop("30-min cap, billing guard"); }, 30 * 60 * 1000);
+  museCall.lastVoiceAt = Date.now();
+  // v4.2 billing guard: 60s no voice either way = auto-hangup; cost tick 30s.
+  museCall.silenceTimer = setInterval(function(){
+    if (!museCall.on || museCall.delegating || museEchoGateActive()) return;
+    if (Date.now() - museCall.lastVoiceAt > 60000) { log("SYS", "📞 60s silence — auto-hangup (billing guard)."); museCallStop("60s silence auto-hangup"); }
+  }, 5000);
+  museCall.costTimer = setInterval(function(){
+    if (!museCall.on) return;
+    var s = (Date.now() - museCall.startedAt) / 1000;
+    log("SYS", "📞 call timer " + s.toFixed(0) + "s ≈ " + (s / 60 * 2).toFixed(1) + "¢ — rear AI button hangs up.");
+  }, 30000);
   museCall.sessionTimer = setTimeout(function(){
     if (museCall.on && !museCall.sessionReady)
       museCallSetState("⚠️ no session.created in 10s (ws readyState=" + ws.readyState + ") — key access/billing/network. Export log.");
@@ -2641,7 +2654,7 @@ async function museCallStart(source){
       museFlushPcmQueue();
     }
     else if (typ === "response.output_audio.delta" && m.delta) { if (!museCall.heardVoiceAudio) { museCall.heardVoiceAudio = true; log("SYS", "📞 FIRST voice-model audio delta — any phrase before this line was glasses firmware, not Muse."); } musePlayPCM16(m.delta); }
-    else if (typ === "input_audio_buffer.speech_started") { if (museEchoGateActive()) log("SYS", "🔇 speech_started during reply = echo, ignored (playback continues; AI button barges in)."); else { museStopPlayback(); if (!museCall.delegating) museCallSetState("hearing you…"); } }
+    else if (typ === "input_audio_buffer.speech_started") { if (museEchoGateActive()) log("SYS", "🔇 speech_started during reply = echo, ignored (playback continues; rear AI button hangs up)."); else { museCall.lastVoiceAt = Date.now(); museStopPlayback(); if (!museCall.delegating) museCallSetState("hearing you…"); } }
     else if (typ === "conversation.item.input_audio_transcription.delta" && m.delta) museCall.latestTranscript += m.delta;
     else if (typ === "conversation.item.input_audio_transcription.completed" && m.transcript) { museCall.latestTranscript = m.transcript; bubble("angel", m.transcript); }
     else if (typ === "response.output_audio_transcript.done" && m.transcript) bubble("maria", m.transcript);
